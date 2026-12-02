@@ -6,5 +6,5 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dev-dependencies]
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "3bb076a076ca548a061dae44efcf0aeab57f78a9", default-features = false }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "36ac251c28d5f67e2efce4e594fd331b974a6fc1", default-features = false }
 ix-trace-rs = { version = "0.1", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }

@@ -571,7 +571,8 @@ fn validate_arguments(
                 | Value::Uuid(_)
                 | Value::Timestamp(_)
                 | Value::Enum(_)
-                | Value::ClockReference(_) => {}
+                | Value::ClockReference(_)
+                | Value::UnavailableSequenceOccurrence => {}
                 Value::Population(_) => {}
             }
         }
