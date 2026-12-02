@@ -449,6 +449,88 @@ fn tc_194_plan_call_accepts_bytes_as_a_reference_free_scalar_leaf() {
     assert!(plan.is_ok());
 }
 
+/// Admission retains unavailable sequence positions without treating them as references.
+#[trace("TC-194", "FR-273-AC-2", "FR-273-AC-3")]
+#[test]
+fn tc_194_sequence_argument_retains_unavailable_positions_without_extra_charges() {
+    let sequence = filament_exact::CollectionType::new(
+        filament_exact::CollectionKind::Sequence,
+        ValueType::Integer,
+        Some(filament_exact::CardinalityBound::new(0, 3).unwrap()),
+    );
+    let value_type = ValueType::collection(sequence.clone());
+    let entered = Rc::new(Cell::new(0));
+    let body_entered = Rc::clone(&entered);
+    let package = PackageDeclarations {
+        types: Default::default(),
+        functions: vec![FunctionDeclaration {
+            name: "sequence".to_string(),
+            parameters: vec![("values".to_string(), value_type.clone())],
+            result: value_type,
+            ieee_requirements: Vec::new(),
+            integer_division_consumers: Vec::new(),
+            measure_discharged: true,
+            body: one_step(move |_frame, arguments| {
+                body_entered.set(body_entered.get() + 1);
+                Outcome::Completed(arguments[0].clone())
+            }),
+        }],
+    }
+    .check(CheckMode::Linked, CheckingLimits::default())
+    .unwrap();
+    let objects = ObjectClosure::default();
+    let mut refused_meter = Meter::new(UNLIMITED);
+    assert!(matches!(
+        package.call(
+            "sequence",
+            vec![Value::unavailable_sequence_occurrence()],
+            &objects,
+            &mut refused_meter,
+        ),
+        Err(InputRefusal::WrongValueKind { parameter: 0 })
+    ));
+    assert!(refused_meter.admitted_charges().is_empty());
+    assert_eq!(entered.get(), 0);
+
+    let Outcome::Completed(values) = filament_exact::form_collection(
+        &sequence,
+        vec![
+            Value::Integer(1_i64.into()),
+            Value::unavailable_sequence_occurrence(),
+            Value::Integer(2_i64.into()),
+        ],
+        &mut Meter::new(UNLIMITED),
+    )
+    .unwrap() else {
+        panic!("the bounded sequence must be admitted");
+    };
+    let plan = plan_call(
+        &package,
+        "sequence",
+        std::slice::from_ref(&values),
+        &objects,
+    )
+    .unwrap();
+    assert_eq!(plan.call_events(), &Integer::one());
+    assert_eq!(entered.get(), 0);
+    let mut meter = Meter::new(UNLIMITED);
+    let evaluation = package
+        .call("sequence", vec![values], &objects, &mut meter)
+        .unwrap();
+    let Outcome::Completed(Value::Collection(returned)) = evaluation.outcome else {
+        panic!("the body must return its admitted sequence");
+    };
+    let [Value::Integer(first), Value::UnavailableSequenceOccurrence, Value::Integer(last)] =
+        returned.elements()
+    else {
+        panic!("all three positions must be retained");
+    };
+    assert_eq!(first, &Integer::from(1_i64));
+    assert_eq!(last, &Integer::from(2_i64));
+    assert_eq!(entered.get(), 1);
+    assert_eq!(meter.admitted_charge_points(), [ChargePoint::FunctionCall]);
+}
+
 /// `plan_evaluation` alone reproduces every `EvaluationRefusal` with no
 /// `Meter` in scope at all: the same three `InputRefusal` variants
 /// `plan_call` shares (there is no `UnknownFunction` here — `evaluate` takes
