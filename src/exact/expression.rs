@@ -27,6 +27,7 @@ use filament_exact::{
 use filament_semantic_value::declaration::{TypeCheckError, TypeEnvironment};
 use filament_semantic_value::object_closure::ObjectClosure;
 use filament_semantic_value::stop::{outcome_from_stop, Stop};
+use ix_trace_rs::implements;
 
 use crate::scalar::{IeeeItemRequirement, IntegerDivisionConsumer};
 
@@ -523,6 +524,7 @@ impl CallPlan {
     }
 }
 
+#[implements("FR-273-AC-2", "FR-273-AC-3")]
 fn validate_arguments(
     parameters: &[(String, ValueType)],
     arguments: &[Value],
@@ -583,6 +585,7 @@ fn validate_arguments(
 /// Validate a would-be [`CheckedPackage::call`] with no [`Meter`] in scope:
 /// every [`InputRefusal`] is reachable here, before any charge (FR-273-AC-2,
 /// FR-273-AC-3).
+#[implements("FR-273-AC-2", "FR-273-AC-3")]
 pub fn plan_call(
     package: &CheckedPackage,
     function: &str,
@@ -640,6 +643,7 @@ impl From<InputRefusal> for EvaluationRefusal {
 /// need (a named `call` already proves that binding by looking `function` up
 /// in `package`'s own table; a standalone `expression` carries no name to
 /// look up).
+#[implements("FR-273-AC-2", "FR-273-AC-3")]
 pub fn plan_evaluation(
     package: &CheckedPackage,
     expression: &CheckedExpression,
