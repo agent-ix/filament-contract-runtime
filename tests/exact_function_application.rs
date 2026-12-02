@@ -450,7 +450,7 @@ fn tc_194_plan_call_accepts_bytes_as_a_reference_free_scalar_leaf() {
 }
 
 /// Admission retains unavailable sequence positions without treating them as references.
-#[trace("FR-273-AC-2", "FR-273-AC-3")]
+#[trace("TC-194", "FR-273-AC-2", "FR-273-AC-3")]
 #[test]
 fn tc_194_sequence_argument_retains_unavailable_positions_without_extra_charges() {
     let sequence = filament_exact::CollectionType::new(
