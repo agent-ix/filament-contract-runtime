@@ -5,8 +5,9 @@ use super::{
     broken, resolve, Broken, ExpressionId, Failure, Machine, Operand, Operation, Outcome, Program,
     Projection, Resources, Site, Value,
 };
-use alloc::sync::Arc;
+use filament_exact::ValueArc;
 
+use ix_trace_rs::implements;
 impl Machine {
     pub(super) fn equality(
         &mut self,
@@ -54,6 +55,7 @@ impl Machine {
         self.computed_result(outcome, site, resources)
     }
 
+    #[implements("interface-011-AC-1")]
     pub(super) fn unary(
         &mut self,
         program: &Program,
@@ -98,7 +100,7 @@ impl Machine {
                 if owner.member().variant() != variant || owner.payload().get(*position).is_none() {
                     return Err(broken(site, Broken::Projection));
                 }
-                let owner = Arc::clone(owner);
+                let owner = ValueArc::clone(owner);
                 self.slot(resources)?;
                 let index = self.projections.len();
                 self.projections.push(Projection::Union {

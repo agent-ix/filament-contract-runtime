@@ -5,13 +5,14 @@ use super::{
     broken, resolve, ActiveBinding, Broken, ExpressionId, Failure, Frame, Machine, Operand,
     Operation, Outcome, Program, Projection, Resources, Scope, Site, StepResourceStop, Value,
 };
-use alloc::{boxed::Box, sync::Arc};
-use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, LimitKind};
+use alloc::boxed::Box;
+use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, LimitKind, ValueArc};
+use ix_trace_rs::implements;
 
 pub(super) struct FoldState {
     expression: ExpressionId,
     scope: Scope,
-    source: Arc<CollectionValue>,
+    source: ValueArc<CollectionValue>,
     next: usize,
     accumulator: Operand,
     base: usize,
@@ -21,6 +22,7 @@ pub(super) struct FoldState {
 }
 
 impl Machine {
+    #[implements("interface-010-AC-2")]
     pub(super) fn fold_start(
         &mut self,
         program: &Program,
@@ -52,7 +54,7 @@ impl Machine {
         if source.collection_type().kind() != CollectionKind::Sequence {
             return Err(broken(site, Broken::Projection));
         }
-        let source = Arc::clone(source);
+        let source = ValueArc::clone(source);
         let equal = self
             .checks
             .expressions
@@ -91,6 +93,7 @@ impl Machine {
         )
     }
 
+    #[implements("interface-010-AC-2")]
     pub(super) fn fold_next(
         &mut self,
         program: &Program,
@@ -172,7 +175,7 @@ impl Machine {
         self.slot(resources)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {
-            owner: Arc::clone(&state.source),
+            owner: ValueArc::clone(&state.source),
             position: state.next,
         });
         let item = Operand::Projection(projection);
