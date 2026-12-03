@@ -8,6 +8,7 @@ mod unions;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::cell::{Cell, RefCell};
+use ix_trace_rs::implements;
 
 use filament_exact::{
     Cancel, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic, Meter,
@@ -623,6 +624,7 @@ impl Machine {
         self.invoke_with_input(program, function, supplied, None, limits)
     }
 
+    #[implements("interface-006-AC-1")]
     pub(super) fn invoke_with_input(
         &mut self,
         program: &Program,
@@ -1277,6 +1279,7 @@ impl Machine {
         self.computed_result(outcome, site, resources)
     }
 
+    #[implements("interface-006-AC-1", "interface-007-AC-1")]
     fn tuple_element(
         &mut self,
         program: &Program,

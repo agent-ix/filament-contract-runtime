@@ -8,6 +8,7 @@ use super::{
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue};
+use ix_trace_rs::implements;
 
 pub(super) struct MapState {
     expression: ExpressionId,
@@ -22,6 +23,7 @@ pub(super) struct MapState {
 }
 
 impl Machine {
+    #[implements("interface-010-AC-4")]
     pub(super) fn map_start(
         &mut self,
         program: &Program,
@@ -74,6 +76,7 @@ impl Machine {
         )
     }
 
+    #[implements("interface-010-AC-4")]
     pub(super) fn map_next(
         &mut self,
         program: &Program,

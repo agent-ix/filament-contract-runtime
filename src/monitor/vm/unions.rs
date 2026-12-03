@@ -7,6 +7,7 @@ use super::{
 };
 use alloc::sync::Arc;
 
+use ix_trace_rs::implements;
 impl Machine {
     pub(super) fn equality(
         &mut self,
@@ -54,6 +55,7 @@ impl Machine {
         self.computed_result(outcome, site, resources)
     }
 
+    #[implements("interface-011-AC-1")]
     pub(super) fn unary(
         &mut self,
         program: &Program,

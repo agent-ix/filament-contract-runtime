@@ -7,6 +7,7 @@ use super::{
 };
 use alloc::{boxed::Box, sync::Arc};
 use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, LimitKind};
+use ix_trace_rs::implements;
 
 pub(super) struct FoldState {
     expression: ExpressionId,
@@ -21,6 +22,7 @@ pub(super) struct FoldState {
 }
 
 impl Machine {
+    #[implements("interface-010-AC-2")]
     pub(super) fn fold_start(
         &mut self,
         program: &Program,
@@ -91,6 +93,7 @@ impl Machine {
         )
     }
 
+    #[implements("interface-010-AC-2")]
     pub(super) fn fold_next(
         &mut self,
         program: &Program,
