@@ -5,7 +5,7 @@ use super::{
     broken, resolve, Broken, ExpressionId, Failure, Machine, Operand, Operation, Outcome, Program,
     Projection, Resources, Site, Value,
 };
-use alloc::sync::Arc;
+use filament_exact::ValueArc;
 
 use ix_trace_rs::implements;
 impl Machine {
@@ -100,7 +100,7 @@ impl Machine {
                 if owner.member().variant() != variant || owner.payload().get(*position).is_none() {
                     return Err(broken(site, Broken::Projection));
                 }
-                let owner = Arc::clone(owner);
+                let owner = ValueArc::clone(owner);
                 self.slot(resources)?;
                 let index = self.projections.len();
                 self.projections.push(Projection::Union {

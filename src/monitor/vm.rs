@@ -6,13 +6,13 @@ mod folding;
 mod mapping;
 mod unions;
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::cell::{Cell, RefCell};
 use ix_trace_rs::implements;
 
 use filament_exact::{
     Cancel, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic, Meter,
-    OrderedOperands, Outcome, UnionValue, Value, ValueType,
+    OrderedOperands, Outcome, UnionValue, Value, ValueArc, ValueType,
 };
 use filament_semantic_value::{
     declaration::{CompositeShape, StorageRequest, StorageUnit},
@@ -90,15 +90,15 @@ enum Operand {
 
 enum Projection {
     Sequence {
-        owner: Arc<CollectionValue>,
+        owner: ValueArc<CollectionValue>,
         position: usize,
     },
     Composite {
-        owner: Arc<CompositeValue>,
+        owner: ValueArc<CompositeValue>,
         position: usize,
     },
     Union {
-        owner: Arc<UnionValue>,
+        owner: ValueArc<UnionValue>,
         position: usize,
     },
 }
@@ -660,7 +660,7 @@ impl Machine {
                     operand,
                     site,
                 )? {
-                    Value::Composite(value) => Ok(Value::Composite(Arc::clone(value))),
+                    Value::Composite(value) => Ok(Value::Composite(ValueArc::clone(value))),
                     _ => Err(broken(site, Broken::ValueStack)),
                 }
             });
@@ -1368,7 +1368,7 @@ impl Machine {
             return Err(broken(site, Broken::Projection));
         }
         let trusted = exact || native_type_fact(program, actual, &node.value_type);
-        let owner = Arc::clone(owner);
+        let owner = ValueArc::clone(owner);
         self.slot(resources)?;
         let index = self.projections.len();
         self.projections

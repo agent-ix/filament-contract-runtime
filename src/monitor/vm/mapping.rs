@@ -6,14 +6,14 @@ use super::{
     Operation, Outcome, Program, Projection, Resources, Scope, Site, StepResourceStop, Value,
     ValueType,
 };
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue};
+use alloc::{boxed::Box, vec::Vec};
+use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, ValueArc};
 use ix_trace_rs::implements;
 
 pub(super) struct MapState {
     expression: ExpressionId,
     scope: Scope,
-    source: Arc<CollectionValue>,
+    source: ValueArc<CollectionValue>,
     next: usize,
     /// Reserved once for at most one value per source occurrence.
     results: Vec<Value>,
@@ -51,7 +51,7 @@ impl Machine {
         if source.collection_type().kind() != CollectionKind::Sequence {
             return Err(broken(site, Broken::Projection));
         }
-        let source = Arc::clone(source);
+        let source = ValueArc::clone(source);
         // The suspended operation retains one source owner and one result owner.
         for _ in 0..2 {
             self.slot(resources)?;
@@ -130,7 +130,7 @@ impl Machine {
         self.slot(resources)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {
-            owner: Arc::clone(&state.source),
+            owner: ValueArc::clone(&state.source),
             position: state.next,
         });
         let operand = Operand::Projection(projection);
