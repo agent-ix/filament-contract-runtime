@@ -169,7 +169,7 @@ dependencies = [
 [[package]]
 name = "filament-exact"
 version = "0.3.0"
-source = "git+https://github.com/agent-ix/filament-exact?rev=2c22cfdc71c7506c6f1a75019cb1240281dd642c#2c22cfdc71c7506c6f1a75019cb1240281dd642c"
+source = "git+https://github.com/agent-ix/filament-exact?rev=d4d9096c732b1e6c374c502eb9f53f9a98b148f6#d4d9096c732b1e6c374c502eb9f53f9a98b148f6"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -188,7 +188,7 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.5"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=745d57477e04fc77aad49f4ff01151b1d9716ef4#745d57477e04fc77aad49f4ff01151b1d9716ef4"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=0004f6e311f308066d0fe15ac20993b49df89418#0004f6e311f308066d0fe15ac20993b49df89418"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -201,12 +201,16 @@ dependencies = [
 [[package]]
 name = "filament-specification-qualification"
 version = "0.1.1"
-source = "git+https://github.com/agent-ix/filament-specification?rev=ac130b973b1815221cc01a86723f79f0007fd11d#ac130b973b1815221cc01a86723f79f0007fd11d"
+source = "git+https://github.com/agent-ix/filament-specification?rev=5686358a45d40b6330724d933edc943ab99cfb6e#5686358a45d40b6330724d933edc943ab99cfb6e"
+dependencies = [
+ "ix-trace-rs",
+ "serde_json",
+]
 
 [[package]]
 name = "fsv-failing-allocator"
 version = "0.0.0"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=745d57477e04fc77aad49f4ff01151b1d9716ef4#745d57477e04fc77aad49f4ff01151b1d9716ef4"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=0004f6e311f308066d0fe15ac20993b49df89418#0004f6e311f308066d0fe15ac20993b49df89418"
 
 [[package]]
 name = "generic-array"

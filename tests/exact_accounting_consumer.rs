@@ -24,6 +24,7 @@ fn consumed_kernel_limit_kinds_match_authoritative_scalar_limits_vocabulary() {
         .map(|entry| entry.as_str().expect("QSpec limit kind is a string"))
         .collect();
     let kernel: Vec<&str> = LimitKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    assert_eq!(LimitKind::ALL.len(), 11);
 
     assert_eq!(
         kernel, declared,
@@ -62,6 +63,7 @@ const UNLIMITED: ScalarLimits = ScalarLimits {
     value_occurrences: u64::MAX,
     work_units: u64::MAX,
     result_units: u64::MAX,
+    projection_bytes: u64::MAX,
 };
 
 /// The point labels these public meter requests; this test checks aggregation,

@@ -38,6 +38,7 @@ const fn limits(v: [u64; 10]) -> ScalarLimits {
         value_occurrences: v[7],
         work_units: v[8],
         result_units: v[9],
+        projection_bytes: u64::MAX,
     }
 }
 

@@ -1944,6 +1944,7 @@ mod tests {
                 value_occurrences: 100,
                 work_units: 100,
                 result_units: 100,
+                projection_bytes: u64::MAX,
             },
             stack_frames: 10,
             scratch_elements: 100,

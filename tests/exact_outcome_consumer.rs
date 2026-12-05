@@ -56,7 +56,8 @@ fn closed_limit_kind(kind: LimitKind) {
         | LimitKind::ValueOccurrences
         | LimitKind::LiveOccurrences
         | LimitKind::WorkUnits
-        | LimitKind::ResultUnits => {}
+        | LimitKind::ResultUnits
+        | LimitKind::ProjectionBytes => {}
     }
 }
 
@@ -127,7 +128,8 @@ fn closed_charge_point(point: ChargePoint) {
         | ChargePoint::TemporalVisit
         | ChargePoint::FrameWrite
         | ChargePoint::FrameRedefinesLink
-        | ChargePoint::ModelCandidate => {}
+        | ChargePoint::ModelCandidate
+        | ChargePoint::ProjectionRetain => {}
     }
 }
 
@@ -200,6 +202,7 @@ fn consumed_exact_outcomes_keep_false_distinct_from_all_stops() {
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
         result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     };
 
     let completed_false = evaluate_boolean_short_circuit(
