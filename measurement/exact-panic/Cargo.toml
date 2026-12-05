@@ -12,5 +12,5 @@ bench = false
 
 [dependencies]
 filament-contract-runtime = { path = "../..", default-features = false, features = ["exact"] }
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "cef7f7ba6064067474b9f286a5ec2d3c4f1a933f", default-features = false }
-filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "2ad74523309f1d4b0dc4d174be9953636f5a23c3", default-features = false }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "2c22cfdc71c7506c6f1a75019cb1240281dd642c", default-features = false }
+filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "745d57477e04fc77aad49f4ff01151b1d9716ef4", default-features = false }

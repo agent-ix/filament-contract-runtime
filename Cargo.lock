@@ -93,6 +93,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "filament-canonical"
+version = "0.3.3"
+source = "git+https://github.com/agent-ix/filament-canonical?tag=filament-canonical-v0.3.3#e30d9c2ae1f1168940bb25f731b8ee55bb1e896d"
+dependencies = [
+ "filament-canonical-derive",
+ "ryu-js",
+ "serde",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "filament-canonical-derive"
+version = "0.3.0"
+source = "git+https://github.com/agent-ix/filament-canonical?tag=filament-canonical-v0.3.3#e30d9c2ae1f1168940bb25f731b8ee55bb1e896d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "filament-contract-runtime"
 version = "0.1.1"
 dependencies = [
@@ -147,7 +169,7 @@ dependencies = [
 [[package]]
 name = "filament-exact"
 version = "0.3.0"
-source = "git+https://github.com/agent-ix/filament-exact?rev=cef7f7ba6064067474b9f286a5ec2d3c4f1a933f#cef7f7ba6064067474b9f286a5ec2d3c4f1a933f"
+source = "git+https://github.com/agent-ix/filament-exact?rev=2c22cfdc71c7506c6f1a75019cb1240281dd642c#2c22cfdc71c7506c6f1a75019cb1240281dd642c"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -166,11 +188,11 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.5"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2ad74523309f1d4b0dc4d174be9953636f5a23c3#2ad74523309f1d4b0dc4d174be9953636f5a23c3"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=745d57477e04fc77aad49f4ff01151b1d9716ef4#745d57477e04fc77aad49f4ff01151b1d9716ef4"
 dependencies = [
+ "filament-canonical",
  "filament-exact",
  "ix-trace-rs",
- "quire-canonical",
  "thiserror",
  "triomphe",
  "trybox",
@@ -184,7 +206,7 @@ source = "git+https://github.com/agent-ix/filament-specification?rev=ac130b973b1
 [[package]]
 name = "fsv-failing-allocator"
 version = "0.0.0"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2ad74523309f1d4b0dc4d174be9953636f5a23c3#2ad74523309f1d4b0dc4d174be9953636f5a23c3"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=745d57477e04fc77aad49f4ff01151b1d9716ef4#745d57477e04fc77aad49f4ff01151b1d9716ef4"
 
 [[package]]
 name = "generic-array"
@@ -348,28 +370,6 @@ dependencies = [
  "rand_xorshift",
  "regex-syntax",
  "unarray",
-]
-
-[[package]]
-name = "quire-canonical"
-version = "0.3.3"
-source = "git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860#cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860"
-dependencies = [
- "quire-canonical-derive",
- "ryu-js",
- "serde",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "quire-canonical-derive"
-version = "0.3.0"
-source = "git+https://github.com/agent-ix/quire-canonical?rev=cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860#cfa18d4abcd14bf944d7c99e8eec8be5ccf0c860"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.6",
 ]
 
 [[package]]
