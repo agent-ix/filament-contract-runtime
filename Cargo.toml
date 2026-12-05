@@ -33,23 +33,23 @@ exact = ["alloc", "dep:filament-exact", "dep:filament-semantic-value", "dep:ix-t
 
 [dependencies]
 # These packages exchange types; matching exact revisions preserve shared type identity.
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "2c22cfdc71c7506c6f1a75019cb1240281dd642c", optional = true, default-features = false }
-filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "745d57477e04fc77aad49f4ff01151b1d9716ef4", optional = true, default-features = false }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6", optional = true, default-features = false }
+filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "0004f6e311f308066d0fe15ac20993b49df89418", optional = true, default-features = false }
 ix-trace-rs = { version = "0.1", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2", optional = true }
 proptest = { version = "1.5.0", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1.0.228", optional = true, default-features = false, features = ["alloc"] }
 serde_json = { version = "1.0.151", optional = true, default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-fsv-failing-allocator = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "745d57477e04fc77aad49f4ff01151b1d9716ef4" }
+fsv-failing-allocator = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "0004f6e311f308066d0fe15ac20993b49df89418" }
 # The kernel's ordered charge log (`Meter::admitted_charges`) exists only under its
 # `test-support` feature, which only a dev dependency may enable: the residue tests assert the
 # charge sequences of the operations the runtime still defines.
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "2c22cfdc71c7506c6f1a75019cb1240281dd642c", default-features = false, features = ["test-support"] }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "d4d9096c732b1e6c374c502eb9f53f9a98b148f6", default-features = false, features = ["test-support"] }
 proptest = { version = "1.5.0", default-features = false, features = ["std"] }
 serde_json = "1.0.151"
 ix-trace-rs = { version = "0.1", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.2" }
-filament-specification-qualification = { git = "https://github.com/agent-ix/filament-specification", rev = "ac130b973b1815221cc01a86723f79f0007fd11d" }
+filament-specification-qualification = { git = "https://github.com/agent-ix/filament-specification", rev = "5686358a45d40b6330724d933edc943ab99cfb6e" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "2", features = ["full", "visit"] }
 

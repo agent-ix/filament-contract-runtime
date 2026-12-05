@@ -21,6 +21,7 @@ const LIMITS: ScalarLimits = ScalarLimits {
     value_occurrences: 100,
     work_units: 100,
     result_units: 100,
+    projection_bytes: u64::MAX,
 };
 
 fn identity_package() -> CheckedPackage {
