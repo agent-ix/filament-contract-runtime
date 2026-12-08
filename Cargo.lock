@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "filament-contract-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "filament-exact",
  "filament-semantic-value",
