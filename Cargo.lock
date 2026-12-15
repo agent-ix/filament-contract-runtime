@@ -122,7 +122,7 @@ dependencies = [
  "filament-semantic-value",
  "filament-specification-qualification",
  "fsv-failing-allocator",
- "ix-trace-rs",
+ "ix-trace-rs 0.1.3",
  "proc-macro2",
  "proptest",
  "serde",
@@ -144,14 +144,14 @@ name = "filament-contract-runtime-footprint"
 version = "0.0.0"
 dependencies = [
  "filament-contract-runtime",
- "ix-trace-rs",
+ "ix-trace-rs 0.1.3",
 ]
 
 [[package]]
 name = "filament-contract-runtime-gates"
 version = "0.1.0"
 dependencies = [
- "ix-trace-rs",
+ "ix-trace-rs 0.1.3",
  "serde_json",
  "tempfile",
  "toml",
@@ -163,17 +163,17 @@ name = "filament-contract-runtime-kernel-api-check"
 version = "0.0.0"
 dependencies = [
  "filament-exact",
- "ix-trace-rs",
+ "ix-trace-rs 0.1.3",
 ]
 
 [[package]]
 name = "filament-exact"
-version = "0.3.0"
-source = "git+https://github.com/agent-ix/filament-exact?rev=d4d9096c732b1e6c374c502eb9f53f9a98b148f6#d4d9096c732b1e6c374c502eb9f53f9a98b148f6"
+version = "0.3.1"
+source = "git+https://github.com/agent-ix/filament-exact?rev=126fb3e343d1f54243a14b79f2c0b15b42639d64#126fb3e343d1f54243a14b79f2c0b15b42639d64"
 dependencies = [
  "allocator-api2",
  "arrayvec",
- "ix-trace-rs",
+ "ix-trace-rs 0.1.2",
  "num-bigint",
  "num-integer",
  "num-traits",
@@ -188,11 +188,11 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=39fdb64c5bac78ab8833d646c97ebc1ba77cd1c3#39fdb64c5bac78ab8833d646c97ebc1ba77cd1c3"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02#8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02"
 dependencies = [
  "filament-canonical",
  "filament-exact",
- "ix-trace-rs",
+ "ix-trace-rs 0.1.2",
  "thiserror",
  "triomphe",
  "trybox",
@@ -203,14 +203,14 @@ name = "filament-specification-qualification"
 version = "0.1.1"
 source = "git+https://github.com/agent-ix/filament-specification?rev=5686358a45d40b6330724d933edc943ab99cfb6e#5686358a45d40b6330724d933edc943ab99cfb6e"
 dependencies = [
- "ix-trace-rs",
+ "ix-trace-rs 0.1.2",
  "serde_json",
 ]
 
 [[package]]
 name = "fsv-failing-allocator"
 version = "0.0.0"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=39fdb64c5bac78ab8833d646c97ebc1ba77cd1c3#39fdb64c5bac78ab8833d646c97ebc1ba77cd1c3"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02#8414e7dc96b94bd46938c0ce7bde45a8f4c0cd02"
 
 [[package]]
 name = "generic-array"
@@ -270,6 +270,11 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 name = "ix-trace-rs"
 version = "0.1.2"
 source = "git+https://github.com/agent-ix/ix-trace-rs?tag=v0.1.2#e29cc07f70394ff018884d12406c1e150bded5f4"
+
+[[package]]
+name = "ix-trace-rs"
+version = "0.1.3"
+source = "git+https://github.com/agent-ix/ix-trace-rs?tag=v0.1.3#9eef9db8656726039e56b185b4905a9b832e290d"
 
 [[package]]
 name = "lazy_static"
