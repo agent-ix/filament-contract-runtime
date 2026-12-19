@@ -13,8 +13,7 @@ relationships:
 When the `exact` feature is enabled, the runtime shall consume `filament-exact` for kernel-owned
 operations in the scalar families of
 complete V1 in agent-ix/filament-specification with values and outcome kinds equal to the
-filament-spec-language authority on every shared-corpus vector, and charges equal to the QSpec
-accounting schedule.
+filament-spec-language authority on every shared-corpus vector, under the shared scalar bounds and storage admission contract.
 
 ## Inputs
 
@@ -30,7 +29,7 @@ accounting schedule.
 
 - Integer division and modulus follow the truncating, floor and Euclidean definitions. The three
   laws are selectable for `div`/`rem` only. `mod` takes no law and is **always** the Euclidean
-  remainder (`0 <= r < abs(b)`), charged only at the four `integer-modulus.*` points. A `mod`
+  remainder (`0 <= r < abs(b)`). A `mod`
   remainder outside the consumer domain is refused without a value as `ModuloOutOfDomain`.
   Compiler admission refuses a package selecting a non-Euclidean `mod` law with
   `invalid_package` / `incompatible-definition`, as specified by
@@ -44,10 +43,7 @@ accounting schedule.
   distinguished and each governs a different thing. *Value* comparison — `Decimal::compare` and
   `numerically_equal` — is mathematical and is computed on the normalized representation, so
   `1.10` and `1.1` are equal and neither orders before the other; `Decimal` deliberately has no
-  structural `PartialEq`. *Ordering size charges* use the retained operand representations,
-  never their normalized forms, so an equal-value pair can have different ordering size counters.
-  The Boolean `ordering.result-retain` charge remains one result unit for either pair. Decimal
-  arithmetic's result-retain upscale charges are a separate operation (AC-2). The retained
+  structural `PartialEq`. Semantic comparison retains the operand representations as provenance. The retained
   representation is kept as provenance and is never silently normalized away.
 - Decimal rounding has the six spellings `Exact`, `TowardZero`, `TowardPositive`,
   `TowardNegative`, `NearestEven` and `NearestAway`, as in QSpec
@@ -80,7 +76,7 @@ accounting schedule.
   `Add` and `Subtract` check incompatible dimensions, then affine-unit arithmetic, then distinct
   units, first failure wins. `Multiply`, `Divide` and `Power` check affine-unit arithmetic only:
   their dimensions combine rather than having to match, so a dimension difference is not a fault
-  there. Every one of these is `IllTyped`, reported beside the outcome with zero charges.
+  there. Every one of these is `IllTyped`, reported beside the outcome without performing the operation.
 - Exact quantity-to-quantity conversion (IR-818) uses `filament-semantic-value`'s
   `convert_quantity` over `UnitQuantity` with `QuantityTarget::Exact` at the revision in RT's
   `Cargo.lock`. There is no RT symbol or wrapper (FR-275-AC-18). The converted magnitude
@@ -90,14 +86,11 @@ accounting schedule.
   of this slice. A direct conversion needs equal dimensions: two declared units must share one
   dimension node, so distinct nodes with equal base-dimension maps are refused, while a compound
   side compares normalized base-dimension maps. A compound unit as the **target** is admitted by
-  the same rule and has an empty root path, so it returns the canonical value in that unit with no
-  edge charge (QSpec TC-187 U25's first step). Affine units are convertible; only `Add`, `Subtract`,
+  the same rule and has an empty root path, so it returns the canonical value in that unit without traversing an edge (QSpec TC-187 U25's first step). Affine units are convertible; only `Add`, `Subtract`,
   `Multiply`, `Divide` and `Power` refuse them. `IncompatibleDimensions` is `IllTyped` reported
-  as `Err` before the identity read, so it charges nothing. The charge order is one
-  `unit.identity-read`; one `unit.edge` per edge of the source-to-root path and then of the
-  root-to-target path, all before the first rational event and with no common-ancestor shortcut;
-  two `unit.rational-arithmetic` events per edge (multiply then add forward, subtract then divide
-  in reverse); then `unit.target-domain` with no size amount; then `unit.result-retain`. AD-004
+  as a typed static incompatibility. The owner checks unit-path edges and admits rational
+  workspace before expansion, observes cancellation during selected operations and checks the actual
+  converted result against its semantic bounds. AD-004
   step 4 removed RT's `convert_quantity` with the rest of `quantity`; consumers use FSV directly.
 - `Rational[lo..hi; dmin..dmax]` membership is componentwise on the **reduced** form: the reduced
   numerator must lie in the numerator interval and the reduced denominator in the denominator
@@ -109,13 +102,10 @@ accounting schedule.
 - The canonical form of a rational is fixed: the sign lives in the numerator, the denominator is
   strictly positive, the reduced form is unique, and zero is exactly `0/1` — never `-0/1` and
   never `0/n` for any other `n`. Every rational exposed by the runtime is in this form.
-- Integer arithmetic, rational arithmetic, numeric ordering and Boolean connectives charge the
-  QSpec `integer-arithmetic.*`, `rational-arithmetic.*`, `ordering.*` and
-  `boolean.result-retain` points; a connective evaluates its right operand only when the left
-  does not decide it.
-- Every arithmetic, normalize, rounding, retain-upscale, unit-event and target-domain amount is
-  derived from operand bit lengths and scales only and is charged before any intermediate or result
-  is allocated; no charge is sized from a computed result.
+- Integer and rational arithmetic, numeric ordering and Boolean connectives use the caller's
+  bounds and storage owner. A connective evaluates its right operand only when the left does not
+  decide it. The operation owner checks operands, workspace and semantic results as specified by
+  FR-006.
 - Model domains are out of scope (agent-ix/filament-spec-language#120), as is replay (#121).
 
 ## Acceptance Criteria

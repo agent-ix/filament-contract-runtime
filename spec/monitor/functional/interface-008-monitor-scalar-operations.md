@@ -24,9 +24,9 @@ operations:
     semantics: execute the shared exact integer operation under explicit native operating limits
 invariants:
   - integer values are mathematical integers rather than host-width counters
-  - the shared leaf owns arithmetic, ordering and native charge schedules
-  - a native operating shortage is never a semantic Incomplete outcome
-  - an unavailable exact charge is retained without narrowing
+  - the shared leaf owns arithmetic, ordering and semantic bounds and workspace admission
+  - native operating and cancellation stops remain distinct from temporal verdicts
+  - the original typed kernel stop and source site are retained
 ```
 
 ## Operations
@@ -42,24 +42,16 @@ Arithmetic delegates to `evaluate_integer_arithmetic` with the declared result
 interval, if any. Ordering delegates to `order_numbers`. No host-width arithmetic
 or independent numeric evaluator substitutes for either operation.
 
-Each `StepBudget` supplies the native `ScalarLimits` as its required `scalar`
-member, alongside explicit interpreter work/stack/scratch limits. There is no
-implicit default or semantic maximum integer size. A native meter is fresh per
-invocation; its cumulative charges cover all selected scalar operations of that
-invocation, rather than resetting at each expression. Inactive branches perform
-no scalar operation or charge.
-
-`StepResource::Scalar` retains the original shared `LimitKind`.
-`StepResourceStop.requested` is an exact shared Integer for every resource,
-including charges larger than a host integer. Native scalar stops additionally
-retain their original shared `Incomplete` record, including charge point; the
-record is operating evidence, never an emitted temporal Outcome. Non-completed
-native results cannot become values or property verdicts. Native refusal or
-undefined results retain their original typed cause and source site as terminal
-executor invariant evidence. No partial arithmetic value is exposed.
+Each `StepBudget` supplies `scalar: ValueLimits`. Every selected scalar operation uses
+shared `&Bounds` with the actual invocation cancellation handle and the applicable
+`&StorageBudget`. Inactive branches perform no scalar operation. Value limits and physical
+storage/allocator stops retain their original kernel Stop in the resource channel;
+cancellation preserves the observed cause in the cancellation channel. Semantic failures
+retain their original typed cause and source site as terminal executor invariant evidence.
+Native kernel stops cannot become values or property verdicts. No partial value is exposed.
 
 Computed values use canonical shared `Value` storage, not a second scalar model.
-Their live addresses consume scratch. A resource stop releases invocation
+Their live addresses consume scratch. A resource or cancellation stop releases invocation
 scratch and commits no state or input; later invocation can reuse the machine.
 Program semantic capacities, State schema, root bindings, static function
 identity and temporal outcome kinds are unchanged.
@@ -82,5 +74,5 @@ Returns: Value[1..1]
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | interface-008-AC-1 | Arithmetic and all four order relations agree with independent exact expectations, including integers beyond host width and bounded result refusal. | Test |
-| interface-008-AC-2 | Explicit native limits apply cumulatively across selected operations; inactive branches do not charge, and denial retains its exact request, native cause and source evidence without a value or temporal verdict. | Test |
+| interface-008-AC-2 | Selected operations share the actual value bounds, storage owner and cancellation handle. Inactive branches do no work. Value-limit and storage denials and cancellation retain original typed kernel stops and source evidence, exposing no value or temporal verdict. Semantic failures remain terminal with their typed cause/site. | Test |
 | interface-008-AC-3 | Computed values consume scratch; ordinary interpreter stops retain their exact units, and a stopped invocation cannot commit state or contaminate later execution. | Test |

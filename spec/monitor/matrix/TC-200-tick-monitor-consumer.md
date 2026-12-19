@@ -87,8 +87,10 @@ No complete temporal criterion is upgraded by the retained run, publication or r
 11. Construct a Program from complete parts. In a dedicated test binary with a failing global
     allocator, refuse the first allocation inside `try_new`, then the first RT-owned scratch
     reservation, then an allocation inside a literal's membership walk. Construct an expression arena nested 20,000 levels deep on a
-    512 KiB stack. Inspect the `try_new` signature. For build and one event step, set each
-    `StepBudget` field one below its measured use, then refuse one allocation under the failing
+    512 KiB stack. Inspect the `try_new` signature. For build and one event step, set a discrete interpreter/stack/scratch count one below needed use. Exercise one-over
+    native value and retained storage bounds, plus cancellation after membership or nested
+    execution begins. Assert rollback of state/input/baseline, lease cleanup and successful
+    retry. Then refuse one allocation under the failing
     allocator; inspect the `PathArenaCapacity` mapping.
 
 12. In the linked `filament-integration` consumer PR for FR-276-AC-14, obtain valid
@@ -144,7 +146,8 @@ PR must land before the combined IR-1400 adoption is considered complete.
   `Failed(ReadingGapExceeded{gap: 65506, max_reading_gap: 100})` and is dropped, the decided and the
   not-yet-started instances are unaffected, and `65510` is differenced from `65500` (delta 10).
 - Step 8 returns `StepResourceStop` with state unchanged and the event unconsumed, the same event
-  then executes under the larger budget, the stop is distinct from a verdict, `Incomplete`,
+  then executes under the larger budget. The cancellation control preserves state, input and baseline
+  and retries with a fresh uncancelled handle, the stop is distinct from a verdict, `Incomplete`,
   `Failed(ReadingGapExceeded)` and `ExecutorInvariantFailure`, and only the invariant failure
   terminates the monitor and rejects later input.
 - Step 9 observes event positions 0, 1, 1, 1 and 2 at build, baseline event,
@@ -156,9 +159,9 @@ PR must land before the combined IR-1400 adoption is considered complete.
   code `Invariant` with `StateBound` at the `init` site and no monitor.
 - Step 11 returns a Program, then `Membership` (first allocation, a type check), `Storage`
   (RT scratch) and `Membership` (literal walk) refusals with no Program; the deep
-  arena constructs; `try_new` takes only `ProgramParts`; each field returns its `StepResource`
-  with exact `limit`, `spent` and `requested`; the refused allocation returns `Storage` with no
-  `limit`; `PathArenaCapacity` reaches `path_capacity` with code `Resource`.
+  arena constructs; `try_new` takes `ProgramParts`, `&Bounds` and `&StorageBudget`; discrete limits retain
+  their precise StepResource evidence. Value and storage boundaries and cancellation retain their
+  native typed Stop and transactional cleanup; the refused allocation retains its physical cause; `PathArenaCapacity` reaches `path_capacity` with code `Resource`.
 
 - Step 12 preserves the owner native error class, unit and amount at `Membership`, performs
   no allocation during refusal projection, publishes no Program on failure, and permits

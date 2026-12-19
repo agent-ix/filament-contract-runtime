@@ -19,11 +19,11 @@ type: TestMatrix
 | FR-276 | FR-276-AC-7 | TC-200 | 🚧 Partial: foreign source selection and starved build are covered in tests/monitor_tick_producer.rs; target-premise refusals in filament-driver monitor_refusal.rs and monitor_closure.rs; Unsupported in filament-driver monitor_lowering.rs. Planned: altered atom/transition/initializer/interval/buffer/activation bindings and equal subformula ids under two subjects, because prepare_monitor takes only the producer's own PlanRoot (missing: a driver entry taking a re-read package together with the original selection to compare; IR strict admission alone accepts a changed counter_width_bits, max_reading_gap, max_event_rate, counter or activation_capacity literal and refuses a changed uncertainty) |
 | FR-276 | FR-276-AC-8 | TC-200 | 🚧 Partial: covered in tests/monitor_tick_producer.rs including false activation (step_6_a_false_activation_guard_starts_no_root_instance, an `on each ... when` clause); Planned: a producer-plan executor-invariant failure (no public injection point; the controlled-arena equivalent is AC-12) |
 | FR-276 | FR-276-AC-9 | TC-200 | ✅ Implemented: filament-integration tests/monitor_tick_producer.rs (PR agent-ix/filament-integration#96, Refs IR-722), against the FSL TickMonitorReference oracle |
-| FR-276 | FR-276-AC-10 | TC-200 | ✅ Implemented: filament-integration tests/monitor_tick_producer.rs (PR agent-ix/filament-integration#96, Refs IR-722), against the FSL TickMonitorReference oracle |
+| FR-276 | FR-276-AC-10 | TC-200 | 🚧 Prior producer transaction evidence retained. Bounded native storage/value/cancellation stop rollback, reading-baseline preservation and successful retry require revised evidence. |
 | FR-276 | FR-276-AC-11 | TC-200 | ✅ Implemented: filament-integration tests/monitor_tick_producer.rs (PR agent-ix/filament-integration#96, Refs IR-722), against the FSL TickMonitorReference oracle |
 | FR-276 | FR-276-AC-12 | TC-200 | ✅ Implemented: filament-integration tests/monitor_program.rs state_bound_violations_fail_at_the_entry_site_commit_nothing_and_terminate over a controlled arena (the real producer never emits an over-bound entry) |
-| FR-276 | FR-276-AC-13 | TC-200 | 🚧 Partial: each StepBudget field one below its measured use, for build and one event, returns the stated StepResource with exact limit and spent+requested and commits nothing (step_11_each_step_budget_field_one_below_its_use_reports_the_exact_stop in tests/monitor_tick_producer.rs; the exact set of fields drawn on is asserted per phase; decimal_digits, scale_expansion, text_input_bytes, text_scalars, normalized_scalars and unit_edges are never drawn on by this clause; the event phase samples only the first event); allocator denials over a controlled arena are in filament-integration tests/monitor_program.rs tests tagged TC-098 / IT-018-SC-16 / interface-002-AC-3. Planned: allocator denials with producer-admitted ProgramParts (missing: a driver entry returning ProgramParts, since prepare_monitor returns only Rc<Program>) and PathArenaCapacity surfaced in path_capacity (no public input exhausts the path arena) |
-| FR-276 | FR-276-AC-14 | TC-200 | 🚧 Partial: executor_operating_stops_and_budget_replacement_are_typed_and_atomic and the other TC-098 / IT-018-SC-16 / interface-002-AC-3 tests in filament-integration tests/monitor_program.rs cover denials over a controlled arena. Planned: allocator denials inside Layout, function parameter/result and expression type checks with producer-admitted identities, and their allocation-enabled retries (missing: a driver entry returning ProgramParts) |
+| FR-276 | FR-276-AC-13 | TC-200 | 🚧 Prior discrete operating controls remain relevant. Revised type-check boundary, value-limit, retained storage and cancellation controls require current execution. Producer-admitted allocator and PathArenaCapacity evidence remains open. |
+| FR-276 | FR-276-AC-14 | TC-200 | 🚧 Partial: previous producer identity and transaction controls remain reference evidence. Typed physical owner-stop projection and actual producer-admitted denial/retries require refreshed evidence. |
 
 ## Test Case Summary
 
@@ -33,7 +33,7 @@ type: TestMatrix
 
 ## Component Execution Evidence
 
-**Executed owner controls, now published on integration main:** the retained complete
+**Historical owner controls published on integration main:** the retained complete
 `monitor_program` run in [filament-integration PR #41](https://github.com/agent-ix/filament-integration/pull/41)
 reports 86 passed, zero failed and zero ignored against the coherent
 producer/reader/runtime cohort (filament-contract-runtime 0.1.0). Inspection of the
@@ -51,8 +51,10 @@ named passing controls backs these complete construction or ordinary-executor cr
 - interface-011-AC-1 and AC-2;
 - interface-012-AC-2 through AC-4.
 
-These are 29 component criteria, and the five criteria listed below under
-"Backed by tests" are also backed. TC-209's procedures 1 through 4 are backed,
+These were 29 component criteria at that owner run. For revised bounded-operation criteria
+(interfaces 002, 003, 005, 008, 009, 010, 011 and 012), the prior run supplies semantic and
+source-site evidence only. Actual bounded cancellation, owner-local storage and typed stop
+controls need current execution. TC-209's procedures 1 through 4 are backed,
 but interface-002-AC-5 and AC-6 remain Planned, so the complete TC-209 case
 remains Planned. The observed 86/0 harness result does not
 establish every stated test intention or accept the whole IT-018/TC-098 contract.
@@ -87,7 +89,7 @@ criterion text.
 
 **Planned: incomplete whole-criterion evidence (three criteria):**
 
-- interface-003-AC-3: invalid membership and native Work-limit channels are observed;
+- interface-003-AC-3: invalid membership and native discrete visit-limit channels are observed;
   native shared-conformance storage/path-capacity failure is not. An outer stack
   reservation failure during budget replacement is a different channel.
 - interface-007-AC-3 (Planned): scratch charging and the retained source key and body path are
@@ -100,9 +102,8 @@ criterion text.
   continuation in `src/monitor/vm.rs`, which the deep tuple test reaches, but no deep
   record projection test exists, so the explicit-continuation clause is unproven for
   records.
-- interface-010-AC-3 (Planned): native visit, element and collection-result-retain stops are
-  asserted by `sequence_visit_and_formation_stops_retain_native_causes_without_a_partial_value`
-  and `collection_result_retention_denials_keep_the_native_charge_and_no_partial_state`.
+- interface-010-AC-3 (Planned): the old native visit and publication controls require replacement
+  with selected traversal cancellation, value limit and storage denial controls, including cleanup.
   Explicit scratch stops are asserted by `sequence_fold_temporary_addresses_are_bounded_by_explicit_scratch`
   and `dispatch_stopped_fold_restores_slots_before_same_machine_retry`.
   `sequence_kind_and_authored_bound_are_not_reinterpreted_or_replaced_by_scratch_limits`

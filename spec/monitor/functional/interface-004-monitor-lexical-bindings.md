@@ -40,7 +40,7 @@ invariants:
 
 ### prepare_lexical_program
 
-The existing `Program::try_new(parts)` accepts two additional ordinary operations:
+The existing `Program::try_new(parts, bounds, storage)` accepts two additional ordinary operations:
 
 - `Let { binding: LocalId, value: ExpressionId, body: ExpressionId }` evaluates
   value once, activates its operand address while evaluating body, and returns

@@ -56,8 +56,7 @@ later operands from executing. The original native failure and source evidence
 remain available.
 
 Construction materializes already-checked slots through the shared canonical
-constructor and delegates the composite retention charge to the shared exact
-`retain_composite`. Native shortages remain operating stops with their original
+constructor under the shared bounds and storage owner. Result bounds and retention are checked by the owner. Native shortages remain operating stops with their original
 cause. Slot storage and canonical result addresses consume explicit scratch;
 storage refusal or exhaustion exposes no partial composite and commits no state.
 Continuation work is iterative and proportional to selected operands, not a

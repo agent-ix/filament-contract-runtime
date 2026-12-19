@@ -17,7 +17,7 @@ relationships:
 When a backend asks whether it may execute a package's integer-division or IEEE items,
 the runtime shall return one disposition per item, decided from the item's declared requirement and
 the backend's declared capabilities alone.
-The runtime shall neither evaluate the item nor alter the item, the package or any meter.
+The runtime shall neither evaluate the item nor alter the item, the package or any execution context.
 
 ## Inputs
 
@@ -39,7 +39,7 @@ The runtime shall neither evaluate the item nor alter the item, the package or a
 
 - Negotiation is a static per-item decision. It never evaluates an item, never narrows
   mathematical integers, never selects a substitute evaluator, never changes package admission and
-  charges nothing: no `Meter` is an input or an output.
+  takes no execution context.
 - The result sequence is positional. The disposition at index `i` is the disposition of the item at
   index `i`, and the length of the result equals the length of the input, including for the empty
   input. No item's disposition depends on another item's.

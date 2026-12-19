@@ -32,7 +32,7 @@ associated_types:
   - ProgramRefusalCode
 operations:
   - name: construct_monitor_program
-    inputs: [parts]
+    inputs: [parts, bounds, storage]
     output: Program
     semantics: move and validate the executable arenas without executing any entry
   - name: inspect_monitor_layout
@@ -63,7 +63,7 @@ invariants:
 
 ### construct_monitor_program
 
-`monitor::Program::try_new` consumes `ProgramParts`, checks executable integrity and
+`monitor::Program::try_new(parts, bounds: &Bounds, storage: &StorageBudget)` consumes `ProgramParts`, checks executable integrity and
 returns `Rc<Program>`. Parts move into the single owner; temporary driver preparation
 storage is not borrowed. The owner keeps the selection context, complete source keys,
 all supplied functions/expressions, shared declarations and exact premises. It runs no
@@ -72,11 +72,13 @@ initializer, creates no monitor state and emits no event or verdict.
 | Param | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
 | parts | ProgramParts | 1..1 | |
+| bounds | Bounds | 1..1 | |
+| storage | StorageBudget | 1..1 | |
 
 Returns: Program[1..1]
 
 The Rust result is `Result<Rc<Program>, ProgramRefusal>`: failure takes the typed
-ProgramRefusal channel and returns no Program. The table describes the successful value.
+ProgramRefusal channel and returns no Program. The native conformance error retains the typed kernel Stop, including physical, value-limit and cancellation causes, and the supplied source diagnostic. Storage is admitted before growth and retained leases travel with the admitted Program. The table describes the successful value.
 
 The source-language reader and driver own semantic admission and independent selection.
 Construction checks arena addresses, duplicate source locations within their validated
