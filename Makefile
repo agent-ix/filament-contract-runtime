@@ -104,7 +104,7 @@ size: require-msrv
 	@# would not catch a regression that enabled `exact` there, so the graph is checked directly.
 	@set -e; graph=$$($(CARGO) tree $(LOCKED) -p filament-contract-runtime-footprint \
 		--target $(FOOTPRINT_TARGET) --edges normal,build,dev --prefix none); \
-	for crate in filament-exact filament-semantic-value quire-canonical quire-canonical-derive; do \
+	for crate in filament-exact filament-semantic-value filament-canonical filament-canonical-derive; do \
 		if printf '%s\n' "$$graph" | grep -q "^$$crate "; then \
 			echo "footprint graph resolves $$crate (FR-275-AC-10)" >&2; exit 1; \
 		fi; \
