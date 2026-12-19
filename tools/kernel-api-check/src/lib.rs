@@ -75,10 +75,11 @@ mod tests {
             Cancel::new(),
         );
         let owner = StorageBudget::new(StorageClass::Retained, 64 * 1024);
+        let fixtures = StorageBudget::new(StorageClass::Retained, 64 * 1024);
         let zero = StorageBudget::new(StorageClass::Retained, 0);
         for input in [
-            Value::Bytes(vec![1, 2, 3].into()),
-            Value::String("abc".into()),
+            Value::bytes(&[1, 2, 3], &bounds, &fixtures).unwrap(),
+            Value::string("abc", &bounds, &fixtures).unwrap(),
         ] {
             assert!(matches!(
                 input.checked_copy(&bounds, &zero),
