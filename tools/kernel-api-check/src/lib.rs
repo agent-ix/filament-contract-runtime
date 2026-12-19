@@ -41,8 +41,8 @@
 mod tests {
     use filament_exact::{
         divide, modulo, Bounds, Cancel, DivisionMember, DivisionProfile, Integer, IntegerDomain,
-        NonZeroInteger, Outcome, SemanticStop, Stop, StorageBudget, StorageClass, Undefined,
-        ValueLimits, ZeroDivisor,
+        NonZeroInteger, Outcome, PhysicalStop, SemanticStop, Stop, StorageBudget, StorageClass,
+        Undefined, Value, ValueLimits, ZeroDivisor,
     };
     use ix_trace_rs::trace;
 
@@ -56,6 +56,48 @@ mod tests {
             cause,
             filament_exact::CheckedInvariantCause::UnknownCheckedFunction
         ));
+    }
+
+    #[trace("FR-006-AC-3", "TC-017")]
+    #[test]
+    fn owned_native_leaf_copy_keeps_its_storage_until_drop() {
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            Cancel::new(),
+        );
+        let owner = StorageBudget::new(StorageClass::Retained, 64 * 1024);
+        let zero = StorageBudget::new(StorageClass::Retained, 0);
+        for input in [
+            Value::Bytes(vec![1, 2, 3].into()),
+            Value::String("abc".into()),
+        ] {
+            assert!(matches!(
+                input.checked_copy(&bounds, &zero),
+                Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                    class: StorageClass::Retained,
+                    ..
+                }))
+            ));
+            assert_eq!(zero.live(), 0);
+            let copied: Value = input.checked_copy(&bounds, &owner).unwrap();
+            assert!(owner.live() > 0);
+            match &copied {
+                Value::Bytes(bytes) => assert_eq!(bytes.as_slice(), [1, 2, 3]),
+                Value::String(string) => assert_eq!(string.as_str(), "abc"),
+                _ => panic!("owned copy changed leaf kind"),
+            }
+            drop(copied);
+            assert_eq!(owner.live(), 0);
+        }
     }
 
     #[trace("NFR-002-AC-10", "TC-206")]
