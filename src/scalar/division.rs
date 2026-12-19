@@ -11,7 +11,7 @@ use filament_exact::IntegerInterval;
 
 /// The declared bounds a finite I13 consumer offers for one `div`/`rem` or
 /// `mod` item. An absent member is a missing bound.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 pub struct IntegerDivisionBounds {
     /// Bound on both operands.
     pub operand: Option<IntegerInterval>,
@@ -32,7 +32,7 @@ impl IntegerDivisionBounds {
     clippy::large_enum_variant,
     reason = "Finite holds public bounds by value; boxing would change consumer construction"
 )]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum IntegerDivisionConsumer {
     /// Unbounded mathematical integers; no bound is needed.
     Mathematical,

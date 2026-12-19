@@ -8,11 +8,10 @@ use filament_contract_runtime::exact::{
     FunctionDeclaration, Origin, PackageDeclarations,
 };
 use filament_exact::{
-    CollectionKind, CollectionType, FloatType, IeeeWidth, IllTypedCause, Outcome, Value, ValueType,
+    CollectionKind, CollectionType, FloatType, IeeeWidth, IllTypedCause, Needed, Outcome,
+    PhysicalStop, Stop, Value, ValueType,
 };
-use filament_semantic_value::declaration::{
-    StorageRequest, StorageUnit, TypeCheckError, TypeEnvironment,
-};
+use filament_semantic_value::declaration::{TypeCheckError, TypeEnvironment};
 use fsv_failing_allocator::{arm, disarm, FailingAllocator};
 use ix_trace_rs::trace;
 
@@ -20,12 +19,16 @@ use ix_trace_rs::trace;
 static ALLOCATOR: FailingAllocator = FailingAllocator;
 
 fn body() -> Body {
-    Box::new(|_| {
-        Box::new(|_: &Frame<'_, '_>, _: Option<Value>| {
+    Body::new(0, |_| {
+        |_: &Frame<'_, '_>, _: Option<Value>| {
             BodyStep::Return(Outcome::Completed(Value::Boolean(true)))
-        })
+        }
     })
 }
+
+#[path = "support/bounded.rs"]
+mod bounded;
+use bounded::{bounds, storage};
 
 fn declarations(parameter: bool) -> PackageDeclarations {
     PackageDeclarations {
@@ -47,19 +50,20 @@ fn declarations(parameter: bool) -> PackageDeclarations {
 }
 
 fn checked() -> CheckedPackage {
-    match declarations(false).check(CheckMode::Linked, CheckingLimits::default()) {
+    match declarations(false).check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &bounds(),
+        &storage(),
+    ) {
         Ok(package) => package,
         Err(refusals) => panic!("valid package refused: {refusals:?}"),
     }
 }
 
-fn assert_request(request: StorageRequest, denied: Option<usize>) {
-    assert!(
-        denied.is_some_and(|bytes| bytes > 0),
-        "real owner allocation was denied"
-    );
-    assert_eq!(request.unit(), StorageUnit::AdditionalElements);
-    assert_eq!(request.amount(), 1);
+fn assert_request(requested_bytes: usize, denied: Option<usize>) {
+    assert!(requested_bytes > 0);
+    assert_eq!(denied, Some(requested_bytes));
 }
 
 #[trace("TC-194", "FR-273-AC-14")]
@@ -69,8 +73,15 @@ fn package_parameter_and_result_denials_preserve_native_request_then_retry() {
         let input = declarations(parameter);
         // Duplicate-name diagnostic preparation reserves twice; the refusal
         // vector and its nonempty source name are prepared before the owner walk.
+        let limits = bounds();
+        let owner = storage();
         arm(4);
-        let result = input.check(CheckMode::Linked, CheckingLimits::default());
+        let result = input.check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &limits,
+            &owner,
+        );
         let denied = disarm();
         let refusals = match result {
             Err(refusals) => refusals,
@@ -85,12 +96,22 @@ fn package_parameter_and_result_denials_preserve_native_request_then_retry() {
             }
         );
         assert!(refusals[0].location.path.is_empty());
-        let CheckCause::TypeCheck(TypeCheckError::Allocation(request)) = refusals[0].cause else {
+        let CheckCause::TypeCheck(TypeCheckError::Stopped(Stop::Physical(
+            PhysicalStop::Allocation {
+                requested_bytes: request,
+            },
+        ))) = refusals[0].cause
+        else {
             panic!("native reservation became semantic: {:?}", refusals[0]);
         };
         assert_request(request, denied);
         assert!(declarations(parameter)
-            .check(CheckMode::Linked, CheckingLimits::default())
+            .check(
+                CheckMode::Linked,
+                CheckingLimits::default(),
+                &bounds(),
+                &storage()
+            )
             .is_ok());
     }
 }
@@ -106,8 +127,11 @@ fn expression_parameter_and_result_denials_preserve_native_request_then_retry() 
             vec![]
         };
         let root = body();
+        let limits = bounds();
+        let owner = storage();
         arm(0);
-        let result = package.check_expression(parameters, ValueType::Boolean, root);
+        let result =
+            package.check_expression(parameters, ValueType::Boolean, root, &limits, &owner);
         let denied = disarm();
         let refusal = match result {
             Err(refusal) => refusal,
@@ -115,7 +139,12 @@ fn expression_parameter_and_result_denials_preserve_native_request_then_retry() 
         };
         assert_eq!(refusal.location.origin, Origin::Expression);
         assert!(refusal.location.path.is_empty());
-        let CheckCause::TypeCheck(TypeCheckError::Allocation(request)) = refusal.cause else {
+        let CheckCause::TypeCheck(TypeCheckError::Stopped(Stop::Physical(
+            PhysicalStop::Allocation {
+                requested_bytes: request,
+            },
+        ))) = refusal.cause
+        else {
             panic!("native failure became semantic: {refusal:?}");
         };
         assert_request(request, denied);
@@ -125,7 +154,13 @@ fn expression_parameter_and_result_denials_preserve_native_request_then_retry() 
             vec![]
         };
         assert!(package
-            .check_expression(parameters, ValueType::Boolean, body())
+            .check_expression(
+                parameters,
+                ValueType::Boolean,
+                body(),
+                &bounds(),
+                &storage()
+            )
             .is_ok());
     }
 }
@@ -133,43 +168,50 @@ fn expression_parameter_and_result_denials_preserve_native_request_then_retry() 
 #[trace("TC-194", "FR-273-AC-14")]
 #[test]
 fn exact_native_projection_retains_class_unit_and_amount() {
-    for request in [
-        StorageRequest::new(7, StorageUnit::Bytes),
-        StorageRequest::new(19, StorageUnit::AdditionalElements),
+    for stop in [
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: 19,
+        }),
+        Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        }),
     ] {
-        for error in [
-            TypeCheckError::Allocation(request),
-            TypeCheckError::Capacity(request),
-        ] {
-            arm(0);
-            let projected = CheckCause::from(error.clone());
-            let denied = disarm();
-            assert_eq!(denied, None, "projection allocates no storage");
-            assert_eq!(projected, CheckCause::TypeCheck(error));
-        }
+        let error = TypeCheckError::Stopped(stop);
+        arm(0);
+        let projected = CheckCause::from(error.clone());
+        let denied = disarm();
+        assert_eq!(denied, None);
+        assert_eq!(projected, CheckCause::TypeCheck(error));
     }
 }
 
 fn sequence(value_type: ValueType) -> ValueType {
-    ValueType::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        value_type,
-        None,
-    ))
+    ValueType::collection(
+        CollectionType::new(CollectionKind::Sequence, value_type, None),
+        &bounds(),
+        &storage(),
+    )
+    .unwrap()
 }
 
 #[trace("TC-194", "FR-273-AC-14")]
 #[test]
 fn exact_semantic_refusals_keep_cause_location_and_declaration_order() {
     let mut input = declarations(true);
-    input.functions[0].parameters[0].1 = ValueType::option(ValueType::Population(None));
+    input.functions[0].parameters[0].1 =
+        ValueType::option(ValueType::Population(None), &bounds(), &storage()).unwrap();
     input.functions[0].result = ValueType::Population(None);
     input.functions[0].measure_discharged = false;
     let mut second = declarations(false).functions.remove(0);
     second.name = "second".into();
     second.result = ValueType::Population(None);
     input.functions.push(second);
-    let refusals = match input.check(CheckMode::Linked, CheckingLimits::default()) {
+    let refusals = match input.check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &bounds(),
+        &storage(),
+    ) {
         Err(refusals) => refusals,
         Ok(_) => panic!("semantically invalid package admitted"),
     };
@@ -199,7 +241,10 @@ fn exact_semantic_refusals_keep_cause_location_and_declaration_order() {
     let package = checked();
     for (parameters, result, expected) in [
         (
-            vec![("x".into(), ValueType::option(ValueType::Population(None)))],
+            vec![(
+                "x".into(),
+                ValueType::option(ValueType::Population(None), &bounds(), &storage()).unwrap(),
+            )],
             ValueType::Population(None),
             IllTypedCause::OperatorIneligible,
         ),
@@ -209,10 +254,11 @@ fn exact_semantic_refusals_keep_cause_location_and_declaration_order() {
             IllTypedCause::OperatorIneligible,
         ),
     ] {
-        let refusal = match package.check_expression(parameters, result, body()) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("semantically invalid expression admitted"),
-        };
+        let refusal =
+            match package.check_expression(parameters, result, body(), &bounds(), &storage()) {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("semantically invalid expression admitted"),
+            };
         assert_eq!(refusal.cause, CheckCause::IllTyped(expected));
         assert_eq!(refusal.location.origin, Origin::Expression);
         assert!(refusal.location.path.is_empty());
@@ -220,29 +266,54 @@ fn exact_semantic_refusals_keep_cause_location_and_declaration_order() {
 }
 
 fn ieee_collection(kind: CollectionKind) -> ValueType {
-    ValueType::collection(CollectionType::new(
-        kind,
-        ValueType::option(ValueType::Float(FloatType::exact(IeeeWidth::Binary64))),
-        None,
-    ))
+    ValueType::collection(
+        CollectionType::new(
+            kind,
+            ValueType::option(
+                ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
+                &bounds(),
+                &storage(),
+            )
+            .unwrap(),
+            None,
+        ),
+        &bounds(),
+        &storage(),
+    )
+    .unwrap()
 }
 
 #[trace("TC-194", "FR-273-AC-14")]
 #[test]
 fn nested_declared_types_and_ieee_sets_and_bags_keep_semantic_parity() {
-    let nested = ValueType::option(sequence(ValueType::option(ValueType::Boolean)));
+    let nested = ValueType::option(
+        sequence(ValueType::option(ValueType::Boolean, &bounds(), &storage()).unwrap()),
+        &bounds(),
+        &storage(),
+    )
+    .unwrap();
     let mut input = declarations(true);
-    input.functions[0].parameters[0].1 = nested.clone();
-    input.functions[0].result = nested.clone();
+    input.functions[0].parameters[0].1 = nested.checked_copy(&bounds(), &storage()).unwrap();
+    input.functions[0].result = nested.checked_copy(&bounds(), &storage()).unwrap();
     assert!(input
-        .check(CheckMode::Linked, CheckingLimits::default())
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &bounds(),
+            &storage()
+        )
         .is_ok());
     let package = checked();
     assert!(package
         .check_expression(
-            vec![("nested".into(), nested.clone())],
-            nested.clone(),
-            body()
+            vec![(
+                "nested".into(),
+                nested.checked_copy(&bounds(), &storage()).unwrap()
+            )],
+            nested.checked_copy(&bounds(), &storage()).unwrap(),
+            body(),
+            &bounds(),
+            &storage()
         )
         .is_ok());
 
@@ -257,32 +328,59 @@ fn nested_declared_types_and_ieee_sets_and_bags_keep_semantic_parity() {
         for parameter in [true, false] {
             let mut input = declarations(parameter);
             if parameter {
-                input.functions[0].parameters[0].1 = value_type.clone();
+                input.functions[0].parameters[0].1 =
+                    value_type.checked_copy(&bounds(), &storage()).unwrap();
             } else {
-                input.functions[0].result = value_type.clone();
+                input.functions[0].result = value_type.checked_copy(&bounds(), &storage()).unwrap();
             }
             assert!(input
-                .check(CheckMode::Linked, CheckingLimits::default())
+                .check(
+                    CheckMode::Linked,
+                    CheckingLimits::default(),
+                    &bounds(),
+                    &storage()
+                )
                 .is_ok());
             let (parameters, result) = if parameter {
-                (vec![("ieee".into(), value_type.clone())], nested.clone())
+                (
+                    vec![(
+                        "ieee".into(),
+                        value_type.checked_copy(&bounds(), &storage()).unwrap(),
+                    )],
+                    nested.checked_copy(&bounds(), &storage()).unwrap(),
+                )
             } else {
-                (vec![("nested".into(), nested.clone())], value_type.clone())
+                (
+                    vec![(
+                        "nested".into(),
+                        nested.checked_copy(&bounds(), &storage()).unwrap(),
+                    )],
+                    value_type.checked_copy(&bounds(), &storage()).unwrap(),
+                )
             };
-            assert!(package.check_expression(parameters, result, body()).is_ok());
+            assert!(package
+                .check_expression(parameters, result, body(), &bounds(), &storage())
+                .is_ok());
         }
     }
 
-    let value_type = ValueType::option(sequence(ValueType::Population(None)));
+    let value_type =
+        ValueType::option(sequence(ValueType::Population(None)), &bounds(), &storage()).unwrap();
     let expected = IllTypedCause::OperatorIneligible;
     for parameter in [true, false] {
         let mut input = declarations(parameter);
         if parameter {
-            input.functions[0].parameters[0].1 = value_type.clone();
+            input.functions[0].parameters[0].1 =
+                value_type.checked_copy(&bounds(), &storage()).unwrap();
         } else {
-            input.functions[0].result = value_type.clone();
+            input.functions[0].result = value_type.checked_copy(&bounds(), &storage()).unwrap();
         }
-        let refusals = match input.check(CheckMode::Linked, CheckingLimits::default()) {
+        let refusals = match input.check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &bounds(),
+            &storage(),
+        ) {
             Err(refusals) => refusals,
             Ok(_) => panic!("ineligible nested type admitted"),
         };
@@ -297,14 +395,27 @@ fn nested_declared_types_and_ieee_sets_and_bags_keep_semantic_parity() {
         );
         assert!(refusals[0].location.path.is_empty());
         let (parameters, result) = if parameter {
-            (vec![("nested".into(), value_type.clone())], nested.clone())
+            (
+                vec![(
+                    "nested".into(),
+                    value_type.checked_copy(&bounds(), &storage()).unwrap(),
+                )],
+                nested.checked_copy(&bounds(), &storage()).unwrap(),
+            )
         } else {
-            (vec![("nested".into(), nested.clone())], value_type.clone())
+            (
+                vec![(
+                    "nested".into(),
+                    nested.checked_copy(&bounds(), &storage()).unwrap(),
+                )],
+                value_type.checked_copy(&bounds(), &storage()).unwrap(),
+            )
         };
-        let refusal = match package.check_expression(parameters, result, body()) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("ineligible nested expression type admitted"),
-        };
+        let refusal =
+            match package.check_expression(parameters, result, body(), &bounds(), &storage()) {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("ineligible nested expression type admitted"),
+            };
         assert_eq!(refusal.cause, CheckCause::IllTyped(expected));
         assert_eq!(refusal.location.origin, Origin::Expression);
         assert!(refusal.location.path.is_empty());
@@ -314,17 +425,29 @@ fn nested_declared_types_and_ieee_sets_and_bags_keep_semantic_parity() {
 #[trace("TC-194", "FR-273-AC-14")]
 #[test]
 fn nested_population_refusals_keep_order_among_admitted_ieee_types() {
-    let population = ValueType::option(sequence(ValueType::Population(None)));
+    let population =
+        ValueType::option(sequence(ValueType::Population(None)), &bounds(), &storage()).unwrap();
     let set = ieee_collection(CollectionKind::Set);
     let bag = ieee_collection(CollectionKind::Bag);
     let mut input = declarations(true);
     input.functions[0].parameters = vec![
-        ("population".into(), population.clone()),
-        ("ieee".into(), set.clone()),
+        (
+            "population".into(),
+            population.checked_copy(&bounds(), &storage()).unwrap(),
+        ),
+        (
+            "ieee".into(),
+            set.checked_copy(&bounds(), &storage()).unwrap(),
+        ),
     ];
-    input.functions[0].result = bag.clone();
+    input.functions[0].result = bag.checked_copy(&bounds(), &storage()).unwrap();
     input.functions[0].measure_discharged = false;
-    let refusals = match input.check(CheckMode::Linked, CheckingLimits::default()) {
+    let refusals = match input.check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &bounds(),
+        &storage(),
+    ) {
         Err(refusals) => refusals,
         Ok(_) => panic!("invalid declarations admitted"),
     };
@@ -349,10 +472,16 @@ fn nested_population_refusals_keep_order_among_admitted_ieee_types() {
     for (parameters, result, expected) in [
         (
             vec![
-                ("population".into(), population.clone()),
-                ("ieee".into(), set.clone()),
+                (
+                    "population".into(),
+                    population.checked_copy(&bounds(), &storage()).unwrap(),
+                ),
+                (
+                    "ieee".into(),
+                    set.checked_copy(&bounds(), &storage()).unwrap(),
+                ),
             ],
-            bag.clone(),
+            bag.checked_copy(&bounds(), &storage()).unwrap(),
             IllTypedCause::OperatorIneligible,
         ),
         (
@@ -361,10 +490,11 @@ fn nested_population_refusals_keep_order_among_admitted_ieee_types() {
             IllTypedCause::OperatorIneligible,
         ),
     ] {
-        let refusal = match package.check_expression(parameters, result, body()) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("invalid expression admitted"),
-        };
+        let refusal =
+            match package.check_expression(parameters, result, body(), &bounds(), &storage()) {
+                Err(refusal) => refusal,
+                Ok(_) => panic!("invalid expression admitted"),
+            };
         assert_eq!(refusal.cause, CheckCause::IllTyped(expected));
         assert_eq!(refusal.location.origin, Origin::Expression);
         assert!(refusal.location.path.is_empty());

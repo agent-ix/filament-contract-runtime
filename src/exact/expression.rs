@@ -122,27 +122,31 @@ impl Body {
         }
     }
 
-    fn start(
+    fn start<'a>(
         &self,
         arguments: Vec<Value>,
+        result: &'a ValueType,
         storage: &StorageBudget,
-    ) -> Result<ActiveState, Stop> {
+    ) -> Result<ActiveState<'a>, Stop> {
         let argument_bytes = allocation_bytes::<Value>(arguments.capacity())?;
-        let bytes = u128::from(self.additional_bytes)
-            + u128::from(filament_exact::length_amount(self.state_bytes))
-            + u128::from(filament_exact::length_amount(argument_bytes));
-        let amount = u64::try_from(bytes).map_err(|_| capacity_stop())?;
+        let amount = self
+            .additional_bytes
+            .checked_add(filament_exact::length_amount(self.state_bytes))
+            .and_then(|size| size.checked_add(filament_exact::length_amount(argument_bytes)))
+            .ok_or_else(capacity_stop)?;
         let lease = storage.reserve(amount)?;
         let state = (self.factory)(arguments)?;
         Ok(ActiveState {
             state,
+            result,
             _lease: lease,
         })
     }
 }
 
-struct ActiveState {
+struct ActiveState<'a> {
     state: Box<dyn BodyState>,
+    result: &'a ValueType,
     _lease: StorageLease,
 }
 
@@ -161,11 +165,7 @@ fn allocation_bytes<T>(count: usize) -> Result<usize, Stop> {
 }
 
 /// Admit the actual live vector capacity before growing it.
-fn push_admitted<T>(
-    values: &mut Vec<T>,
-    lease: &mut StorageLease,
-    value: T,
-) -> Result<(), Stop> {
+fn push_admitted<T>(values: &mut Vec<T>, lease: &mut StorageLease, value: T) -> Result<(), Stop> {
     reserve_next(values, lease)?;
     values.push(value);
     Ok(())
@@ -176,7 +176,9 @@ fn reserve_next<T>(values: &mut Vec<T>, lease: &mut StorageLease) -> Result<(), 
         let count = values.len().checked_add(1).ok_or_else(capacity_stop)?;
         let bytes = allocation_bytes::<T>(count)?;
         lease.resize(filament_exact::length_amount(bytes))?;
-        values.try_reserve_exact(1).map_err(|_| allocation_stop(bytes))?;
+        values
+            .try_reserve_exact(1)
+            .map_err(|_| allocation_stop(bytes))?;
     }
     Ok(())
 }
@@ -315,7 +317,7 @@ pub enum CheckCause {
     /// A declared parameter or result type is not admitted by the package's
     /// [`TypeEnvironment`].
     IllTyped(IllTypedCause),
-    /// Native reservation failure from the shared declared-type walk.
+    /// Typed operating stop from the shared declared-type walk.
     /// Semantic `Refused` errors are projected to [`Self::IllTyped`].
     TypeCheck(TypeCheckError),
     /// Two functions share one name: `call` could not tell which is meant.
@@ -354,7 +356,7 @@ pub struct CheckRefusal {
 impl PackageDeclarations {
     /// Admit this package under `mode`, or refuse every violation found.
     /// Admission happens once, before any package is
-    /// callable (FR-273-AC-1). A native type-walk reservation failure stops
+    /// callable (FR-273-AC-1). A resource or cancellation stop during type checking stops
     /// checking immediately, after any earlier semantic refusals, without
     /// allocating its diagnostic. Preparing ordinary diagnostics before that
     /// walk retains the existing allocation contract.
@@ -481,6 +483,7 @@ struct CheckedPackageFields {
 /// [`TypeEnvironment`], with its own parameters and resumable body.
 pub struct CheckedExpression {
     parameters: Vec<(String, ValueType)>,
+    result: ValueType,
     root: Body,
     /// The identity of the [`CheckedPackage`] this expression was checked
     /// against ([`CheckedPackage::identity`], a monotonic id stamped at
@@ -490,8 +493,7 @@ pub struct CheckedExpression {
     /// different one" for as long as this owned, detachable value outlives
     /// the package's own lifetime, and survives the package being moved.
     /// [`plan_evaluation`] compares it against the package `evaluate` is
-    /// actually called on and refuses a mismatch at the plan boundary, before
-    /// any charge.
+    /// actually called on and refuses a mismatch at the plan boundary.
     package: usize,
 }
 
@@ -602,7 +604,8 @@ fn validate_arguments(
         return Err(InputRefusal::Arity {
             declared: parameters.len(),
             supplied: arguments.len(),
-        }.into());
+        }
+        .into());
     }
     bounds.poll()?;
     let mut pending = Vec::new();
@@ -743,14 +746,12 @@ fn evaluation(outcome: Outcome<Value>) -> Evaluation {
     }
 }
 
-fn validation_outcome(
-    error: EvaluationRefusal,
-) -> Result<Evaluation, InputRefusal> {
+fn validation_outcome(error: EvaluationRefusal) -> Result<Evaluation, InputRefusal> {
     match error {
         EvaluationRefusal::Input(refusal) => Err(refusal),
-        EvaluationRefusal::ForeignExpression => Ok(evaluation(Outcome::Stopped(
-            checked_stop(CheckedInvariantCause::ForeignCheckedExpression),
-        ))),
+        EvaluationRefusal::ForeignExpression => Ok(evaluation(Outcome::Stopped(checked_stop(
+            CheckedInvariantCause::ForeignCheckedExpression,
+        )))),
         EvaluationRefusal::Stopped(stop) => Ok(evaluation(Outcome::Stopped(stop))),
     }
 }
@@ -812,6 +813,7 @@ impl CheckedPackage {
         }
         Ok(CheckedExpression {
             parameters,
+            result,
             root,
             package: self.identity(),
         })
@@ -833,8 +835,17 @@ impl CheckedPackage {
         }
         let outcome = match self.begin() {
             Some(_execution) => match self.function(function) {
-                Some(declaration) => self.run(&declaration.body, arguments, objects, bounds, storage),
-                None => Outcome::Stopped(checked_stop(CheckedInvariantCause::UnknownCheckedFunction)),
+                Some(declaration) => self.run(
+                    &declaration.body,
+                    &declaration.result,
+                    arguments,
+                    objects,
+                    bounds,
+                    storage,
+                ),
+                None => {
+                    Outcome::Stopped(checked_stop(CheckedInvariantCause::UnknownCheckedFunction))
+                }
             },
             None => Outcome::Stopped(checked_stop(CheckedInvariantCause::PackageReentry)),
         };
@@ -850,11 +861,19 @@ impl CheckedPackage {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Evaluation, InputRefusal> {
-        if let Err(error) = plan_evaluation(self, expression, &arguments, objects, bounds, storage) {
+        if let Err(error) = plan_evaluation(self, expression, &arguments, objects, bounds, storage)
+        {
             return validation_outcome(error);
         }
         let outcome = match self.begin() {
-            Some(_execution) => self.run(&expression.root, arguments, objects, bounds, storage),
+            Some(_execution) => self.run(
+                &expression.root,
+                &expression.result,
+                arguments,
+                objects,
+                bounds,
+                storage,
+            ),
             None => Outcome::Stopped(checked_stop(CheckedInvariantCause::PackageReentry)),
         };
         Ok(evaluation(outcome))
@@ -863,12 +882,13 @@ impl CheckedPackage {
     fn run(
         &self,
         root: &Body,
+        result_type: &ValueType,
         arguments: Vec<Value>,
         objects: &ObjectClosure,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Outcome<Value> {
-        match self.run_bounded(root, arguments, objects, bounds, storage) {
+        match self.run_bounded(root, result_type, arguments, objects, bounds, storage) {
             Ok(value) => Outcome::Completed(value),
             Err(stop) => Outcome::Stopped(stop),
         }
@@ -880,6 +900,7 @@ impl CheckedPackage {
     fn run_bounded(
         &self,
         root: &Body,
+        result_type: &ValueType,
         arguments: Vec<Value>,
         objects: &ObjectClosure,
         bounds: &Bounds,
@@ -889,34 +910,55 @@ impl CheckedPackage {
         let mut states = Vec::new();
         let mut stack_lease = storage.reserve(0)?;
         reserve_next(&mut states, &mut stack_lease)?;
-        states.push(root.start(arguments, storage)?);
+        states.push(root.start(arguments, result_type, storage)?);
         let mut child_result = None;
-        let context = Frame { objects, bounds, storage };
+        let context = Frame {
+            objects,
+            bounds,
+            storage,
+        };
         loop {
             bounds.poll()?;
-            let current = states.last_mut().ok_or_else(|| {
-                checked_stop(CheckedInvariantCause::GeneratedUnexpectedOutcome)
-            })?;
+            let current = states
+                .last_mut()
+                .ok_or_else(|| checked_stop(CheckedInvariantCause::GeneratedUnexpectedOutcome))?;
             match current.state.step(&context, child_result.take()) {
-                BodyStep::Call { function, arguments } => {
+                BodyStep::Call {
+                    function,
+                    arguments,
+                } => {
                     bounds.poll()?;
                     let callee = self.function(&function).ok_or_else(|| {
                         checked_stop(CheckedInvariantCause::UnknownCheckedFunction)
                     })?;
-                    match validate_arguments(&callee.parameters, &arguments, objects, bounds, storage) {
+                    match validate_arguments(
+                        &callee.parameters,
+                        &arguments,
+                        objects,
+                        bounds,
+                        storage,
+                    ) {
                         Ok(()) => {}
                         Err(EvaluationRefusal::Stopped(stop)) => return Err(stop),
                         Err(EvaluationRefusal::Input(_) | EvaluationRefusal::ForeignExpression) => {
-                            return Err(checked_stop(CheckedInvariantCause::GeneratedArgumentShapeMismatch));
+                            return Err(checked_stop(
+                                CheckedInvariantCause::GeneratedArgumentShapeMismatch,
+                            ));
                         }
                     }
                     bounds.poll()?;
                     reserve_next(&mut states, &mut stack_lease)?;
-                    states.push(callee.body.start(arguments, storage)?);
+                    states.push(callee.body.start(arguments, &callee.result, storage)?);
                 }
                 BodyStep::Return(Outcome::Completed(value)) => {
                     bounds.poll()?;
+                    let expected = current.result;
                     states.pop();
+                    if !expected.admits(&value, bounds, storage)? {
+                        return Err(checked_stop(
+                            CheckedInvariantCause::GeneratedUnexpectedOutcome,
+                        ));
+                    }
                     if states.is_empty() {
                         return Ok(value);
                     }
