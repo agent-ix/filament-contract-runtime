@@ -2,10 +2,13 @@
 //! Atomic entry execution over the retained canonical state.
 
 use alloc::rc::Rc;
-use filament_exact::{FieldValue, Value};
+use filament_exact::{
+    Bounds, Cancel, FieldValue, Integer, IntegerArithmetic, Outcome, StorageLease, Value,
+};
+use ix_trace_rs::implements;
 
 use super::{
-    executor::{build_failure, state_defect},
+    executor::{build_failure, retain_progress, retain_value, state_defect},
     input, vm, Event, FunctionId, InputRefusal, Monitor, MonitorFailure, MonitorFailureCode,
     MonitorStep, Reading, Watermark,
 };
@@ -21,7 +24,12 @@ impl Monitor {
     ///
     /// A resource stop leaves state and progress unchanged and the assertion unconsumed.
     /// Polling and watermark execution never move the event-reading baseline.
-    pub fn watermark(&mut self, watermark: Watermark<'_>) -> Result<MonitorStep, MonitorFailure> {
+    #[implements("FR-276-AC-8", "FR-276-AC-10", "interface-003-AC-3")]
+    pub fn watermark(
+        &mut self,
+        watermark: Watermark<'_>,
+        cancel: &Cancel,
+    ) -> Result<MonitorStep, MonitorFailure> {
         self.ready()?;
         input::context(&self.program, watermark.context)?;
         if watermark.progress_context != self.program.layout().progress_context.as_ref() {
@@ -37,7 +45,18 @@ impl Monitor {
         {
             return Err(input::refused(InputRefusal::ProgressRegression));
         }
-        let boundary = Value::Integer(watermark.inclusive_boundary.clone());
+        let bounds = Bounds::new(self.budget.scalar, cancel.clone());
+        let progress_lease = retain_progress(watermark.inclusive_boundary, &bounds, &self.retained)
+            .map_err(|failure| self.failed(failure))?;
+        let boundary = match filament_exact::evaluate_integer_arithmetic(
+            IntegerArithmetic::Add(watermark.inclusive_boundary, &Integer::zero()),
+            None,
+            &bounds,
+            self.machine.storage(),
+        ) {
+            Outcome::Completed(value) => Value::Integer(value),
+            Outcome::Stopped(stop) => return Err(self.failed(vm::Failure::Kernel(stop))),
+        };
         let function = self.program.layout().entries.on_watermark;
         let value = self
             .machine
@@ -47,14 +66,25 @@ impl Monitor {
                 &[&self.state, &boundary, watermark.scope],
                 Some((watermark.scope, &self.program.layout().scope.value_type)),
                 self.budget,
+                &bounds,
             )
             .map_err(|failure| self.failed(failure))?;
-        let (state, results) = self.step_values(value, function)?;
+        let (state, results, state_lease, results_lease) =
+            self.step_values(&value.value, function, &bounds)?;
+        let Value::Integer(boundary) = boundary else {
+            return Err(self.failed(vm::Failure::Invariant {
+                site: vm::Site::Function(function),
+                cause: vm::Broken::ValueStack,
+            }));
+        };
         self.state = state;
-        self.progress = Some(watermark.inclusive_boundary.clone());
+        self.state_lease = state_lease;
+        self.progress = Some(boundary);
+        self.progress_lease = Some(progress_lease);
         Ok(MonitorStep {
             program: Rc::clone(&self.program),
             results,
+            _storage: results_lease,
         })
     }
 
@@ -62,7 +92,12 @@ impl Monitor {
     ///
     /// The first event executes on_event with zero delta. A later gap executes
     /// on_gap instead; only a completed entry replaces the reading baseline.
-    pub fn event(&mut self, event: Event<'_>) -> Result<MonitorStep, MonitorFailure> {
+    #[implements("FR-276-AC-8", "FR-276-AC-10", "interface-003-AC-3")]
+    pub fn event(
+        &mut self,
+        event: Event<'_>,
+        cancel: &Cancel,
+    ) -> Result<MonitorStep, MonitorFailure> {
         self.ready()?;
         input::reading(&self.program, event.reading)?;
         let layout = self.program.layout();
@@ -82,12 +117,16 @@ impl Monitor {
             }
         };
         let delta_value = Value::Integer(filament_exact::Integer::from(delta));
+        let bounds = Bounds::new(self.budget.scalar, cancel.clone());
         let gap = self.baseline.is_some() && delta > layout.max_reading_gap;
         let function = if gap {
             layout.entries.on_gap
         } else {
             layout.entries.on_event
         };
+        delta_value
+            .checked_retained_bytes(&bounds, self.machine.storage())
+            .map_err(|stop| build_failure(&self.program, vm::Failure::Kernel(stop)))?;
         // Both routes admit the event captures before any source body executes.
         // The gap entry deliberately receives no event and owns all affected-instance semantics.
         let value = if gap {
@@ -97,6 +136,7 @@ impl Monitor {
                 &[&self.state, &delta_value],
                 Some((event.inputs, &layout.inputs.value_type)),
                 self.budget,
+                &bounds,
             )
         } else {
             self.machine.invoke_with_input(
@@ -105,15 +145,19 @@ impl Monitor {
                 &[&self.state, &delta_value, event.inputs],
                 Some((event.inputs, &layout.inputs.value_type)),
                 self.budget,
+                &bounds,
             )
         }
         .map_err(|failure| self.failed(failure))?;
-        let (state, results) = self.step_values(value, function)?;
+        let (state, results, state_lease, results_lease) =
+            self.step_values(&value.value, function, &bounds)?;
         self.state = state;
+        self.state_lease = state_lease;
         self.baseline = Some(event.reading.value);
         Ok(MonitorStep {
             program: Rc::clone(&self.program),
             results,
+            _storage: results_lease,
         })
     }
 
@@ -134,22 +178,34 @@ impl Monitor {
 
     fn step_values(
         &mut self,
-        value: Value,
+        value: &Value,
         function: FunctionId,
-    ) -> Result<(Value, Value), MonitorFailure> {
+        bounds: &Bounds,
+    ) -> Result<(Value, Value, StorageLease, StorageLease), MonitorFailure> {
         if let Value::Composite(tuple) = value {
             if let (
-                Some(FieldValue::Present(state @ Value::Composite(_))),
-                Some(FieldValue::Present(results @ Value::Collection(_))),
+                Some(FieldValue::Present(Value::Composite(state))),
+                Some(FieldValue::Present(Value::Collection(results))),
             ) = (tuple.slots().first(), tuple.slots().get(1))
             {
-                if let Some(cause) = state_defect(self.program.layout(), state) {
+                let state = Value::Composite(state.clone());
+                let results = Value::Collection(results.clone());
+                if let Some(cause) = state_defect(self.program.layout(), &state) {
                     return Err(self.failed(vm::Failure::Invariant {
                         site: vm::Site::Function(function),
                         cause,
                     }));
                 }
-                return Ok((state.clone(), results.clone()));
+                let state_lease =
+                    retain_value(&state, bounds, self.machine.storage(), &self.retained)
+                        .map_err(|failure| self.failed(failure))?;
+                let results_lease =
+                    retain_value(&results, bounds, self.machine.storage(), &self.retained)
+                        .map_err(|failure| self.failed(failure))?;
+                bounds
+                    .poll()
+                    .map_err(|stop| self.failed(vm::Failure::Kernel(stop)))?;
+                return Ok((state, results, state_lease, results_lease));
             }
         }
         Err(self.failed(vm::Failure::Invariant {

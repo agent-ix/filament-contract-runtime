@@ -2,7 +2,7 @@
 //! Resolve only requested record declarations, retaining private slot addresses.
 
 use alloc::vec::Vec;
-use filament_exact::{MemberOwner, Presence};
+use filament_exact::{Bounds, MemberOwner, Presence, StorageBudget};
 use filament_semantic_value::declaration::CompositeShape;
 
 use super::{ExpressionId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code};
@@ -20,7 +20,11 @@ fn refusal(parts: &ProgramParts, index: usize, code: Code) -> ProgramRefusal {
 }
 
 impl Fields {
-    pub(super) fn prepare(parts: &ProgramParts) -> Result<Self, ProgramRefusal> {
+    pub(super) fn prepare(
+        parts: &ProgramParts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ProgramRefusal> {
         let mut positions = Vec::new();
         let mut requests = Vec::new();
         positions
@@ -45,7 +49,13 @@ impl Fields {
             };
             let declaration = parts
                 .types
-                .composite(owner.clone())
+                .composite(owner, bounds, storage)
+                .map_err(|stop| {
+                    ProgramRefusal::stopped(
+                        stop,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?
                 .ok_or_else(|| refusal(parts, *index, Code::TypeMismatch))?;
             let CompositeShape::Record(fields) = declaration.shape() else {
                 return Err(refusal(parts, *index, Code::TypeMismatch));

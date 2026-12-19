@@ -4,10 +4,13 @@
 use alloc::{boxed::Box, rc::Rc};
 use core::fmt;
 
-use filament_exact::{FieldValue, NodeKey, Outcome, Value};
+use filament_exact::{
+    Bounds, Cancel, FieldValue, NodeKey, Stop, StorageBudget, StorageClass, StorageLease, Value,
+};
 use filament_semantic_value::supplied_membership::{
     MembershipPathArena, PathArenaCapacity, SuppliedAdmissionError,
 };
+use ix_trace_rs::implements;
 
 use super::{vm, ExpressionId, FunctionId, Program, StepBudget, StepResourceStop};
 
@@ -120,8 +123,8 @@ impl fmt::Debug for AdmissionFailure {
 pub struct ScalarFailure {
     /// Source operation whose native evaluation stopped.
     pub site: ExecutionSite,
-    /// Original typed refusal, undefined cause or native operating shortage.
-    pub outcome: Outcome<Value>,
+    /// Original typed stop.
+    pub stop: Stop,
     program: Rc<Program>,
 }
 
@@ -136,7 +139,7 @@ impl fmt::Debug for ScalarFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScalarFailure")
             .field("site", &self.site)
-            .field("outcome", &self.outcome)
+            .field("stop", &self.stop)
             .finish_non_exhaustive()
     }
 }
@@ -150,6 +153,8 @@ pub enum MonitorFailureCode {
     Terminated,
     /// An operating budget or real storage request stopped initialization.
     Resource,
+    /// The shared invocation cancellation handle stopped execution.
+    Cancelled,
     /// An initializer broke the retained executable contract.
     Invariant,
     /// The shared conformance boundary returned its native failure.
@@ -167,6 +172,8 @@ pub struct MonitorFailure {
     pub resource: Option<Box<StepResourceStop>>,
     /// Present for a non-completed native scalar operation, retaining its original cause.
     pub scalar: Option<Box<ScalarFailure>>,
+    /// A direct machine storage or cancellation stop, outside a scalar or membership operation.
+    pub stop: Option<Box<Stop>>,
     /// Present for an evaluated-program defect.
     pub invariant: Option<Box<ExecutorInvariantFailure>>,
     /// Present for a native shared membership failure.
@@ -191,6 +198,9 @@ pub struct Monitor {
     pub(super) state: Value,
     pub(super) budget: StepBudget,
     pub(super) machine: vm::Machine,
+    pub(super) retained: StorageBudget,
+    pub(super) state_lease: StorageLease,
+    pub(super) progress_lease: Option<StorageLease>,
     pub(super) baseline: Option<u64>,
     pub(super) progress: Option<filament_exact::Integer>,
     pub(super) terminated: bool,
@@ -212,9 +222,27 @@ impl Monitor {
     /// Replace operating limits atomically, preserving the program and state.
     ///
     /// A failed scratch reservation keeps the old machine and limits intact.
-    pub fn set_step_budget(&mut self, budget: StepBudget) -> Result<(), MonitorFailure> {
-        let machine = vm::Machine::new(&self.program, budget)
+    #[implements("interface-003-AC-4")]
+    pub fn set_step_budget(
+        &mut self,
+        budget: StepBudget,
+        cancel: &Cancel,
+    ) -> Result<(), MonitorFailure> {
+        let bounds = Bounds::new(budget.scalar, cancel.clone());
+        let machine = vm::Machine::new(&self.program, budget, &bounds)
             .map_err(|failure| build_failure(&self.program, failure))?;
+        let retained = retained_budget(budget);
+        let state_lease = retain_value(&self.state, &bounds, machine.storage(), &retained)
+            .map_err(|failure| build_failure(&self.program, failure))?;
+        let progress_lease = self
+            .progress
+            .as_ref()
+            .map(|progress| retain_progress(progress, &bounds, &retained))
+            .transpose()
+            .map_err(|failure| build_failure(&self.program, failure))?;
+        self.retained = retained;
+        self.state_lease = state_lease;
+        self.progress_lease = progress_lease;
         self.machine = machine;
         self.budget = budget;
         Ok(())
@@ -226,8 +254,10 @@ impl Monitor {
 /// Build consumes no event and produces no obligation result. It does not promise
 /// recovery from arbitrary allocator exhaustion. No driver borrow or host callback
 /// completes the executable program.
-pub fn build(plan: BuildPlan) -> Result<Monitor, MonitorFailure> {
-    let mut machine = vm::Machine::new(&plan.program, plan.budget)
+#[implements("interface-003-AC-1", "interface-003-AC-2", "interface-003-AC-3")]
+pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure> {
+    let bounds = Bounds::new(plan.budget.scalar, cancel.clone());
+    let mut machine = vm::Machine::new(&plan.program, plan.budget, &bounds)
         .map_err(|failure| build_failure(&plan.program, failure))?;
     let value = machine
         .invoke(
@@ -235,9 +265,10 @@ pub fn build(plan: BuildPlan) -> Result<Monitor, MonitorFailure> {
             plan.program.layout().entries.init,
             &[],
             plan.budget,
+            &bounds,
         )
         .map_err(|failure| build_failure(&plan.program, failure))?;
-    let Value::Composite(_) = value else {
+    let Value::Composite(_) = value.value else {
         return Err(build_failure(
             &plan.program,
             vm::Failure::Invariant {
@@ -247,7 +278,7 @@ pub fn build(plan: BuildPlan) -> Result<Monitor, MonitorFailure> {
         ));
     };
     let layout = plan.program.layout();
-    if let Some(cause) = state_defect(layout, &value) {
+    if let Some(cause) = state_defect(layout, &value.value) {
         return Err(build_failure(
             &plan.program,
             vm::Failure::Invariant {
@@ -256,16 +287,66 @@ pub fn build(plan: BuildPlan) -> Result<Monitor, MonitorFailure> {
             },
         ));
     }
-    let state = value;
+    let retained = retained_budget(plan.budget);
+    let state_lease = retain_value(&value.value, &bounds, machine.storage(), &retained)
+        .map_err(|failure| build_failure(&plan.program, failure))?;
+    let state = value.value;
     Ok(Monitor {
         program: plan.program,
         state,
         budget: plan.budget,
         machine,
+        retained,
+        state_lease,
+        progress_lease: None,
         baseline: None,
         progress: None,
         terminated: false,
     })
+}
+
+fn retained_budget(budget: StepBudget) -> StorageBudget {
+    StorageBudget::new(
+        StorageClass::Retained,
+        filament_exact::length_amount(budget.retained_bytes),
+    )
+}
+
+#[implements("interface-003-AC-3", "FR-276-AC-10")]
+pub(super) fn retain_value(
+    value: &Value,
+    bounds: &Bounds,
+    scratch: &StorageBudget,
+    retained: &StorageBudget,
+) -> Result<StorageLease, vm::Failure> {
+    let bytes = value.checked_retained_bytes(bounds, scratch)?;
+    Ok(retained.reserve(filament_exact::length_amount(bytes))?)
+}
+
+pub(super) fn retain_progress(
+    value: &filament_exact::Integer,
+    bounds: &Bounds,
+    retained: &StorageBudget,
+) -> Result<StorageLease, vm::Failure> {
+    bounds.poll()?;
+    let bits = value.magnitude_bits();
+    if bits > bounds.limits().integer_bits {
+        return Err(Stop::ValueLimit {
+            limit: filament_exact::LimitKind::IntegerBits,
+            bound: bounds.limits().integer_bits,
+            needed: filament_exact::Needed::Exact(bits),
+        }
+        .into());
+    }
+    let bytes = bits
+        .div_ceil(8)
+        .checked_add(filament_exact::length_amount(core::mem::size_of::<
+            filament_exact::Integer,
+        >()))
+        .ok_or(Stop::Physical(filament_exact::PhysicalStop::Capacity {
+            requested: filament_exact::Needed::Unrepresentable,
+        }))?;
+    Ok(retained.reserve(bytes)?)
 }
 
 /// Compare sequence lengths with the plan capacities.
@@ -329,12 +410,14 @@ fn source_node(program: &Program, site: ExecutionSite) -> Option<&NodeKey> {
     }
 }
 
+#[implements("interface-003-AC-3", "interface-008-AC-2")]
 pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> MonitorFailure {
     let mut result = MonitorFailure {
         code: MonitorFailureCode::Resource,
         input: None,
         resource: None,
         scalar: None,
+        stop: None,
         invariant: None,
         admission: None,
         path_capacity: None,
@@ -342,7 +425,10 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
     match failure {
         vm::Failure::Input(native) => {
             let mut failure = build_failure(program, *native);
-            if failure.code != MonitorFailureCode::Resource {
+            if !matches!(
+                failure.code,
+                MonitorFailureCode::Resource | MonitorFailureCode::Cancelled
+            ) {
                 failure.code = MonitorFailureCode::Input;
                 failure.input = Some(super::InputRefusal::Values);
                 failure.invariant = None;
@@ -350,16 +436,9 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
             return failure;
         }
 
-        vm::Failure::Scalar { site, outcome } => {
-            if let Outcome::Incomplete(cause) = outcome.as_ref() {
-                result.resource = Some(Box::new(StepResourceStop {
-                    resource: super::StepResource::Scalar(cause.limit_kind),
-                    limit: Some(u128::from(cause.limit)),
-                    spent: u128::from(cause.consumed),
-                    requested: cause.next_charge.clone(),
-                }));
-            } else {
-                result.code = MonitorFailureCode::Invariant;
+        vm::Failure::Scalar { site, stop } => {
+            result.code = stop_code(&stop);
+            if result.code == MonitorFailureCode::Invariant {
                 result.invariant = Some(Box::new(ExecutorInvariantFailure {
                     code: ExecutorInvariantCode::Scalar,
                     site: site.into(),
@@ -368,9 +447,14 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
             }
             result.scalar = Some(Box::new(ScalarFailure {
                 site: site.into(),
-                outcome: *outcome,
+                stop: *stop,
                 program: Rc::clone(program),
             }));
+        }
+
+        vm::Failure::Kernel(stop) => {
+            result.code = stop_code(&stop);
+            result.stop = Some(Box::new(stop));
         }
 
         vm::Failure::Stop(stop) => result.resource = Some(Box::new(stop)),
@@ -411,9 +495,13 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
                 failure,
                 arena,
             } = *native;
-            result.code = MonitorFailureCode::Admission;
-            if matches!(failure, SuppliedAdmissionError::Invalid { .. }) {
-                result.code = MonitorFailureCode::Invariant;
+            result.code = match &failure {
+                SuppliedAdmissionError::Stopped { stop, .. } => stop_code(stop),
+                SuppliedAdmissionError::Invalid { .. } => MonitorFailureCode::Invariant,
+                SuppliedAdmissionError::Limit { .. } => MonitorFailureCode::Resource,
+                SuppliedAdmissionError::UnsupportedHelper { .. } => MonitorFailureCode::Admission,
+            };
+            if result.code == MonitorFailureCode::Invariant {
                 result.invariant = Some(Box::new(ExecutorInvariantFailure {
                     code: ExecutorInvariantCode::Membership,
                     site: site.into(),
@@ -429,6 +517,14 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
         }
     }
     result
+}
+
+fn stop_code(stop: &Stop) -> MonitorFailureCode {
+    match stop {
+        Stop::Cancelled { .. } => MonitorFailureCode::Cancelled,
+        Stop::ValueLimit { .. } | Stop::Physical(_) => MonitorFailureCode::Resource,
+        Stop::Semantic(_) => MonitorFailureCode::Invariant,
+    }
 }
 
 #[cfg(test)]

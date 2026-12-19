@@ -3,9 +3,11 @@
 
 use alloc::vec::Vec;
 
-use filament_exact::{CollectionKind, Integer, MemberOwner, NodeKey, Presence, ValueType};
+use filament_exact::{
+    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, Presence, StorageBudget, ValueType,
+};
 use filament_semantic_value::{
-    declaration::{CompositeShape, EnvironmentFailure, TypeCheckError},
+    declaration::{CompositeShape, TypeCheckError},
     quantity::QuantityUnit,
 };
 
@@ -23,19 +25,18 @@ fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
 }
 
 fn type_refusal(error: TypeCheckError, node: Option<&NodeKey>) -> ProgramRefusal {
-    let membership_failure = match error {
-        TypeCheckError::Refused(_) => return refusal(Code::TypeMismatch, node),
-        TypeCheckError::Allocation(request) => EnvironmentFailure::Allocation(request),
-        TypeCheckError::Capacity(request) => EnvironmentFailure::Capacity(request),
-    };
-    ProgramRefusal {
-        membership_failure: Some(membership_failure),
-        ..refusal(Code::Membership, node)
+    match error {
+        TypeCheckError::Refused(_) => refusal(Code::TypeMismatch, node),
+        TypeCheckError::Stopped(stop) => ProgramRefusal::stopped(stop, node),
     }
 }
 
-pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
-    validate_layout(parts)?;
+pub(super) fn validate(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
+    validate_layout(parts, bounds, storage)?;
     let mut functions = Vec::new();
     functions
         .try_reserve_exact(parts.functions.len())
@@ -53,7 +54,7 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
         for value_type in function.parameters.iter().chain([&function.result]) {
             parts
                 .types
-                .try_check_type(value_type)
+                .try_check_type(value_type, bounds, storage)
                 .map_err(|error| type_refusal(error, Some(&function.key)))?;
         }
         expression(parts, function.body, &function.key)?;
@@ -61,13 +62,13 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     for value in &parts.expressions {
         parts
             .types
-            .try_check_type(&value.value_type)
+            .try_check_type(&value.value_type, bounds, storage)
             .map_err(|error| type_refusal(error, Some(&value.key)))?;
         match &value.operation {
             Operation::Literal(literal) => {
                 if !parts
                     .types
-                    .admits(&value.value_type, literal)
+                    .admits(&value.value_type, literal, bounds, storage)
                     .map_err(|cause| ProgramRefusal {
                         membership_failure: Some(cause),
                         ..refusal(Code::Membership, Some(&value.key))
@@ -130,7 +131,8 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 };
                 let declaration = parts
                     .types
-                    .composite(key.clone())
+                    .composite(key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .ok_or_else(|| refusal(Code::TypeMismatch, Some(&value.key)))?;
                 let CompositeShape::Tuple(positions) = declaration.shape() else {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
@@ -155,7 +157,8 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 }
                 let declaration = parts
                     .types
-                    .composite(key.clone())
+                    .composite(key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .ok_or_else(|| refusal(Code::TypeMismatch, Some(&value.key)))?;
                 if !matches!(declaration.shape(), CompositeShape::Record(_)) {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
@@ -432,7 +435,11 @@ fn boolean_operands(
     Ok(())
 }
 
-fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
+fn validate_layout(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
     let layout = &parts.layout;
     let invalid = || refusal(Code::InvalidLayout, Some(&layout.root));
     if layout.package_lock.is_empty()
@@ -487,7 +494,7 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     ] {
         parts
             .types
-            .try_check_type(&binding.value_type)
+            .try_check_type(&binding.value_type, bounds, storage)
             .map_err(|error| type_refusal(error, Some(&binding.key)))?;
     }
     for binding in [&layout.state, &layout.inputs, &layout.scope] {
@@ -495,7 +502,8 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             || !matches!(
                 parts
                     .types
-                    .composite(binding.key.clone())
+                    .composite(&binding.key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&binding.key)))?
                     .map(|declaration| declaration.shape()),
                 Some(CompositeShape::Record(_))
             )
@@ -503,7 +511,7 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             return Err(refusal(Code::TypeMismatch, Some(&binding.key)));
         }
     }
-    validate_state(parts)?;
+    validate_state(parts, bounds, storage)?;
     let ValueType::Collection(results) = &layout.results.value_type else {
         return Err(invalid());
     };
@@ -518,7 +526,8 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     }
     let Some(CompositeShape::Tuple(positions)) = parts
         .types
-        .composite(tuple_key.clone())
+        .composite(tuple_key, bounds, storage)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(tuple_key)))?
         .map(|declaration| declaration.shape())
     else {
         return Err(invalid());
@@ -538,27 +547,20 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     let state = &layout.state.value_type;
     let result = &layout.step_result.value_type;
     let entries = layout.entries;
-    let signatures: [(FunctionId, &[ValueType], &ValueType); 4] = [
+    let integer_type = ValueType::Integer;
+    let signatures: [(FunctionId, &[&ValueType], &ValueType); 4] = [
         (entries.init, &[], state),
         (
             entries.on_event,
-            &[
-                state.clone(),
-                ValueType::Integer,
-                layout.inputs.value_type.clone(),
-            ],
+            &[state, &integer_type, &layout.inputs.value_type],
             result,
         ),
         (
             entries.on_watermark,
-            &[
-                state.clone(),
-                ValueType::Integer,
-                layout.scope.value_type.clone(),
-            ],
+            &[state, &integer_type, &layout.scope.value_type],
             result,
         ),
-        (entries.on_gap, &[state.clone(), ValueType::Integer], result),
+        (entries.on_gap, &[state, &integer_type], result),
     ];
     for (entry, parameters, expected_result) in signatures {
         let function = parts.functions.get(entry.0).ok_or_else(invalid)?;
@@ -576,12 +578,17 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     Ok(())
 }
 
-fn validate_state(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
+fn validate_state(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
     let state = &parts.layout.state;
     let invalid = || refusal(Code::TypeMismatch, Some(&state.key));
     let Some(CompositeShape::Record(fields)) = parts
         .types
-        .composite(state.key.clone())
+        .composite(&state.key, bounds, storage)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&state.key)))?
         .map(|declaration| declaration.shape())
     else {
         return Err(invalid());
@@ -837,32 +844,35 @@ fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{IllTyped, IllTypedCause};
-    use filament_semantic_value::declaration::{StorageRequest, StorageUnit};
+    use filament_exact::{
+        CancelCause, IllTyped, IllTypedCause, Needed, PhysicalStop, Stop, StorageClass,
+    };
+    use filament_semantic_value::declaration::EnvironmentError;
     use ix_trace_rs::trace;
 
     #[trace("TC-200", "FR-276-AC-14")]
     #[test]
-    fn native_type_projection_preserves_class_unit_and_amount() {
-        for request in [
-            StorageRequest::new(7, StorageUnit::Bytes),
-            StorageRequest::new(19, StorageUnit::AdditionalElements),
+    fn native_type_projection_preserves_stop_cause() {
+        for stop in [
+            Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 6,
+                requested: Needed::Exact(7),
+            }),
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 19,
+            }),
+            Stop::Cancelled {
+                cause: CancelCause::Deadline,
+            },
         ] {
-            for (error, expected) in [
-                (
-                    TypeCheckError::Allocation(request),
-                    EnvironmentFailure::Allocation(request),
-                ),
-                (
-                    TypeCheckError::Capacity(request),
-                    EnvironmentFailure::Capacity(request),
-                ),
-            ] {
-                let refusal = type_refusal(error, None);
-                assert_eq!(refusal.code, Code::Membership);
-                assert_eq!(refusal.node, None);
-                assert_eq!(refusal.membership_failure, Some(expected));
-            }
+            let refusal = type_refusal(TypeCheckError::Stopped(stop.clone()), None);
+            assert_eq!(refusal.code, Code::Membership);
+            assert_eq!(refusal.node, None);
+            assert_eq!(
+                refusal.membership_failure,
+                Some(EnvironmentError::Stopped(stop))
+            );
         }
         for cause in [
             IllTypedCause::TypeMismatch,

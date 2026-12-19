@@ -3,28 +3,13 @@
 
 use super::{
     broken, resolve, Broken, ExpressionId, Failure, Frame, Integer, Machine, Operation, Outcome,
-    Program, Resources, Scope, Site, StepResourceStop, StorageRequest, StorageUnit, UnionValue,
-    Value, ValueType,
+    Program, Resources, Scope, ScratchLease, Site, StepResourceStop, UnionValue, Value, ValueType,
 };
-use alloc::{boxed::Box, vec::Vec};
-use filament_exact::{Charge, ChargePoint, CollectionKind};
+use alloc::vec::Vec;
+use filament_exact::{CollectionKind, LimitKind, Needed, Stop};
+use ix_trace_rs::implements;
 
 impl Machine {
-    fn native_charge(
-        &self,
-        resources: &mut Resources,
-        site: Site,
-        charge: Charge,
-    ) -> Result<(), Failure> {
-        resources
-            .scalar
-            .charge(charge)
-            .map_err(|cause| Failure::Scalar {
-                site,
-                outcome: Box::new(Outcome::Incomplete(cause)),
-            })
-    }
-
     pub(super) fn sequence_element(
         &mut self,
         program: &Program,
@@ -38,7 +23,7 @@ impl Machine {
             .and_then(|values| values.get(position))
             .copied()
             .ok_or_else(|| broken(site, Broken::Address))?;
-        self.native_charge(resources, site, Charge::new(ChargePoint::CollectionElement))?;
+        resources.bounds.poll()?;
         self.frame(
             Frame::ConstructCheck {
                 expression,
@@ -59,7 +44,7 @@ impl Machine {
         &self,
         count: usize,
         resources: &Resources,
-    ) -> Result<Vec<Value>, Failure> {
+    ) -> Result<(Vec<Value>, ScratchLease), Failure> {
         let live = self
             .values
             .len()
@@ -69,30 +54,10 @@ impl Machine {
             .and_then(|n| n.checked_add(self.projections.len()))
             .and_then(|n| n.checked_add(self.computed.len()))
             .ok_or_else(|| StepResourceStop::storage(count))?;
-        resources.live_elements.set(live);
-        let bytes = count
-            .checked_mul(core::mem::size_of::<Value>())
-            .ok_or_else(|| StepResourceStop::storage(count))?;
-        for request in [
-            StorageRequest::new(count, StorageUnit::AdditionalElements),
-            StorageRequest::new(bytes, StorageUnit::Bytes),
-        ] {
-            if !resources.permit(request) {
-                return Err(Failure::Stop(
-                    resources
-                        .denied
-                        .take()
-                        .unwrap_or_else(|| StepResourceStop::storage(request.amount())),
-                ));
-            }
-        }
-        let mut result = Vec::new();
-        result
-            .try_reserve_exact(count)
-            .map_err(|_| StepResourceStop::storage(count))?;
-        Ok(result)
+        resources.reserve(live, count)
     }
 
+    #[implements("interface-010-AC-1", "interface-010-AC-3", "interface-011-AC-3")]
     pub(super) fn construct_values(
         &mut self,
         program: &Program,
@@ -103,14 +68,15 @@ impl Machine {
         resources: &mut Resources,
     ) -> Result<(), Failure> {
         let site = Site::Expression(expression);
-        let mut values = self.value_storage(count, resources)?;
+        resources.check_occurrences(filament_exact::length_amount(count), site)?;
+        let (mut values, lease) = self.value_storage(count, resources)?;
         for operand in self
             .values
             .get(base..)
             .ok_or_else(|| broken(site, Broken::ValueStack))?
         {
-            resources.charge()?;
-            values.push(
+            resources.visit()?;
+            values.push(resources.copy_value(
                 resolve(
                     program,
                     supplied,
@@ -118,16 +84,18 @@ impl Machine {
                     &self.computed,
                     *operand,
                     site,
-                )?
-                .clone(),
-            );
+                )?,
+                site,
+            )?);
         }
         let node = program
             .expression(expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
+        // Native construction acquires the moved source buffer under the same owner.
+        drop(lease);
         let outcome = match (&node.operation, &node.value_type) {
             (Operation::Sequence { .. }, ValueType::Collection(value_type)) => {
-                filament_exact::form(value_type, values, &mut resources.scalar)
+                filament_exact::form(value_type, values, &resources.bounds, &resources.storage)
             }
             (Operation::Union { variant, .. }, ValueType::Composite(key)) => {
                 let binding = program
@@ -135,9 +103,11 @@ impl Machine {
                     .union_member(key.clone(), variant.clone())
                     .and_then(|(_, member)| member.member())
                     .ok_or_else(|| broken(site, Broken::Projection))?;
-                filament_exact::retain_composite(
-                    UnionValue::from_admitted(binding.clone(), values),
-                    &mut resources.scalar,
+                UnionValue::construct_admitted(
+                    binding.clone(),
+                    values,
+                    &resources.bounds,
+                    &resources.storage,
                 )
             }
             _ => return Err(broken(site, Broken::Address)),
@@ -146,6 +116,7 @@ impl Machine {
         self.computed_result(outcome, site, resources)
     }
 
+    #[implements("interface-010-AC-1", "interface-010-AC-3")]
     pub(super) fn sequence_query(
         &mut self,
         program: &Program,
@@ -158,15 +129,15 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        let Value::Collection(owner) = resolve(
+        let value = resolve(
             program,
             supplied,
             &self.projections,
             &self.computed,
             operand,
             site,
-        )?
-        else {
+        )?;
+        let Value::Collection(owner) = value else {
             return Err(broken(site, Broken::Projection));
         };
         if owner.collection_type().kind() != CollectionKind::Sequence {
@@ -177,11 +148,19 @@ impl Machine {
             .ok_or_else(|| broken(site, Broken::Address))?;
         if matches!(node.operation, Operation::SequenceSize { .. }) {
             let count = Integer::from(owner.elements().len());
-            self.native_charge(
-                resources,
-                site,
-                Charge::new(ChargePoint::CollectionResultRetain).results(1),
-            )?;
+            let needed = count.magnitude_bits();
+            let bound = resources.bounds.limits().integer_bits;
+            if needed > bound {
+                return Err(super::scalar_stop(
+                    site,
+                    Stop::ValueLimit {
+                        limit: LimitKind::IntegerBits,
+                        bound,
+                        needed: Needed::Exact(needed),
+                    },
+                ));
+            }
+            resources.check_occurrences(1, site)?;
             return self.computed_result(
                 Outcome::Completed(Value::Integer(count)),
                 site,
@@ -193,7 +172,7 @@ impl Machine {
         };
         let mut count = 0_usize;
         for value in owner.elements() {
-            resources.charge()?;
+            resources.visit()?;
             let Value::Collection(inner) = value else {
                 return Err(broken(site, Broken::Projection));
             };
@@ -204,18 +183,21 @@ impl Machine {
                 .checked_add(inner.elements().len())
                 .ok_or_else(|| StepResourceStop::storage(usize::MAX))?;
         }
-        let mut values = self.value_storage(count, resources)?;
+        resources.check_occurrences(filament_exact::length_amount(count), site)?;
+        let (mut values, lease) = self.value_storage(count, resources)?;
         for value in owner.elements() {
-            self.native_charge(resources, site, Charge::new(ChargePoint::CollectionVisit))?;
+            resources.visit()?;
             let Value::Collection(inner) = value else {
                 return Err(broken(site, Broken::Projection));
             };
             for value in inner.elements() {
-                self.native_charge(resources, site, Charge::new(ChargePoint::CollectionVisit))?;
-                values.push(value.clone());
+                resources.visit()?;
+                values.push(resources.copy_value(value, site)?);
             }
         }
-        let outcome = filament_exact::form(result_type, values, &mut resources.scalar);
+        drop(lease);
+        let outcome =
+            filament_exact::form(result_type, values, &resources.bounds, &resources.storage);
         self.computed_result(outcome, site, resources)
     }
 }

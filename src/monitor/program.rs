@@ -4,8 +4,11 @@
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::fmt;
 
-use filament_exact::{MemberId, NodeKey, OrderingOperator, Rational, Value, ValueType, VariantId};
-use filament_semantic_value::declaration::{CheckedEquality, EnvironmentFailure, TypeEnvironment};
+use filament_exact::{
+    Bounds, MemberId, NodeKey, OrderingOperator, Rational, Stop, StorageBudget, Value, ValueType,
+    VariantId,
+};
+use filament_semantic_value::declaration::{CheckedEquality, EnvironmentError, TypeEnvironment};
 
 /// An address in the owned expression arena, never a source identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,7 +28,7 @@ pub struct LocalId {
 }
 
 /// One source type and its shared executable value type.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct TypeBinding {
     /// Complete admitted source key, including its package and structural path.
     pub key: NodeKey,
@@ -47,7 +50,7 @@ pub struct Entries {
 }
 
 /// One capacity premise and its exact admitted subformula owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Buffer {
     /// Complete source subformula key.
     pub owner: NodeKey,
@@ -385,9 +388,18 @@ pub struct ProgramRefusal {
     pub code: ProgramRefusalCode,
     /// Source node that failed validation.
     pub node: Option<NodeKey>,
-    /// Native shared membership failure, including a declared-type walk
-    /// reservation projected to the same allocation/capacity request variants.
-    pub membership_failure: Option<EnvironmentFailure>,
+    /// Native shared membership failure, including a typed kernel stop.
+    pub membership_failure: Option<EnvironmentError>,
+}
+
+impl ProgramRefusal {
+    pub(super) fn stopped(stop: Stop, node: Option<&NodeKey>) -> Self {
+        Self {
+            code: ProgramRefusalCode::Membership,
+            node: node.cloned(),
+            membership_failure: Some(EnvironmentError::Stopped(stop)),
+        }
+    }
 }
 
 impl fmt::Display for ProgramRefusal {
@@ -412,11 +424,18 @@ impl Program {
     /// Source selection and temporal admission belong to the compiler. This
     /// checks executable integrity, without running any entry. It does not
     /// promise recovery from arbitrary allocator exhaustion.
-    pub fn try_new(parts: ProgramParts) -> Result<Rc<Self>, ProgramRefusal> {
-        super::validation::validate(&parts)?;
+    pub fn try_new(
+        parts: ProgramParts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Rc<Self>, ProgramRefusal> {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+        super::validation::validate(&parts, bounds, storage)?;
         let bindings = super::bindings::Bindings::prepare(&parts)?;
-        let fields = super::fields::Fields::prepare(&parts)?;
-        let construction = super::construction::Construction::prepare(&parts)?;
+        let fields = super::fields::Fields::prepare(&parts, bounds, storage)?;
+        let construction = super::construction::Construction::prepare(&parts, bounds, storage)?;
         Ok(Rc::new(Self {
             parts,
             bindings,

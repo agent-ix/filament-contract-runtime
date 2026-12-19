@@ -3,10 +3,9 @@
 
 use super::{
     broken, resolve, ActiveBinding, Broken, ExpressionId, Failure, Frame, Machine, Operand,
-    Operation, Outcome, Program, Projection, Resources, Scope, Site, StepResourceStop, Value,
+    Operation, Program, Projection, Resources, Scope, Site, StepResourceStop, Value,
 };
-use alloc::boxed::Box;
-use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, LimitKind, ValueArc};
+use filament_exact::{CollectionKind, CollectionValue, ValueArc};
 use ix_trace_rs::implements;
 
 pub(super) struct FoldState {
@@ -22,7 +21,7 @@ pub(super) struct FoldState {
 }
 
 impl Machine {
-    #[implements("interface-010-AC-2")]
+    #[implements("interface-010-AC-2", "interface-010-AC-3")]
     pub(super) fn fold_start(
         &mut self,
         program: &Program,
@@ -40,15 +39,15 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        let Value::Collection(source) = resolve(
+        let source = resolve(
             program,
             supplied,
             &self.projections,
             &self.computed,
             source,
             site,
-        )?
-        else {
+        )?;
+        let Value::Collection(source) = source else {
             return Err(broken(site, Broken::Projection));
         };
         if source.collection_type().kind() != CollectionKind::Sequence {
@@ -93,7 +92,7 @@ impl Machine {
         )
     }
 
-    #[implements("interface-010-AC-2")]
+    #[implements("interface-010-AC-2", "interface-010-AC-3")]
     pub(super) fn fold_next(
         &mut self,
         program: &Program,
@@ -133,18 +132,9 @@ impl Machine {
                 state.accumulator,
                 site,
             )?;
-            let occurrence = value.occ();
-            resources
-                .scalar
-                .charge(
-                    Charge::new(ChargePoint::CollectionResultRetain)
-                        .exact_size(LimitKind::ValueOccurrences, occurrence.clone())
-                        .exact_results(occurrence),
-                )
-                .map_err(|cause| Failure::Scalar {
-                    site,
-                    outcome: Box::new(Outcome::Incomplete(cause)),
-                })?;
+            value
+                .occ(&resources.bounds, &resources.storage)
+                .map_err(|stop| super::scalar_stop(site, stop))?;
             if state.bound {
                 self.restore(
                     state.expression,
@@ -165,13 +155,7 @@ impl Machine {
                 .ok_or_else(|| broken(site, Broken::ValueStack))?;
             return self.value(state.accumulator, resources);
         }
-        resources
-            .scalar
-            .charge(Charge::new(ChargePoint::CollectionVisit))
-            .map_err(|cause| Failure::Scalar {
-                site,
-                outcome: Box::new(Outcome::Incomplete(cause)),
-            })?;
+        resources.bounds.poll()?;
         self.slot(resources)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {

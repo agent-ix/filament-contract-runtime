@@ -3,7 +3,7 @@
 
 use super::{MonitorFailure, MonitorFailureCode, Program};
 use alloc::rc::Rc;
-use filament_exact::{Integer, NodeKey, Value};
+use filament_exact::{Integer, NodeKey, StorageLease, Value};
 
 /// Original independently admitted association attached to an input.
 ///
@@ -108,6 +108,7 @@ pub enum InputRefusal {
 pub struct MonitorStep {
     pub(super) program: Rc<Program>,
     pub(super) results: Value,
+    pub(super) _storage: StorageLease,
 }
 
 impl MonitorStep {
@@ -131,6 +132,7 @@ pub(super) fn refused(code: InputRefusal) -> MonitorFailure {
         input: Some(code),
         resource: None,
         scalar: None,
+        stop: None,
         invariant: None,
         admission: None,
         path_capacity: None,

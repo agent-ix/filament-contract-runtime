@@ -2,7 +2,9 @@
 //! Declaration-ordered operand addresses over the single retained program.
 
 use alloc::vec::Vec;
-use filament_exact::{CollectionKind, MemberOwner, Presence, ValueType};
+use filament_exact::{
+    Bounds, CollectionKind, MemberOwner, Presence, Stop, StorageBudget, ValueType,
+};
 use filament_semantic_value::declaration::CompositeShape;
 
 use super::{
@@ -22,13 +24,20 @@ fn refusal(parts: &ProgramParts, index: usize, code: Code) -> ProgramRefusal {
 }
 
 impl Construction {
-    pub(super) fn prepare(parts: &ProgramParts) -> Result<Self, ProgramRefusal> {
+    pub(super) fn prepare(
+        parts: &ProgramParts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ProgramRefusal> {
         let mut records = Vec::new();
         records
             .try_reserve_exact(parts.expressions.len())
             .map_err(|_| refusal(parts, 0, Code::Storage))?;
         records.resize_with(parts.expressions.len(), || None);
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             if !matches!(
                 node.operation,
                 Operation::Record { .. }
@@ -50,7 +59,8 @@ impl Construction {
             };
             let declaration = parts
                 .types
-                .composite(key.clone())
+                .composite(key, bounds, storage)
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?
                 .ok_or_else(|| refusal(parts, index, Code::TypeMismatch))?;
             match (&node.operation, declaration.shape()) {
                 (Operation::Union { variant, positions }, CompositeShape::Union(_)) => {
@@ -133,33 +143,40 @@ pub(super) fn operands(program: &Program, expression: ExpressionId) -> Option<&[
     }
 }
 
-pub(super) fn expected(
-    program: &Program,
+pub(super) fn expected<'a>(
+    program: &'a Program,
     expression: ExpressionId,
     position: usize,
-) -> Option<&ValueType> {
-    let node = program.expression(expression)?;
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<&'a ValueType>, Stop> {
+    let Some(node) = program.expression(expression) else {
+        return Ok(None);
+    };
     if let Operation::Sequence { elements } = &node.operation {
-        elements.get(position)?;
+        if elements.get(position).is_none() {
+            return Ok(None);
+        }
         let ValueType::Collection(value) = &node.value_type else {
-            return None;
+            return Ok(None);
         };
-        return Some(value.element());
+        return Ok(Some(value.element()));
     }
     let ValueType::Composite(key) = &node.value_type else {
-        return None;
+        return Ok(None);
     };
     if let Operation::Union { variant, .. } = &node.operation {
-        return program
+        return Ok(program
             .types()
-            .union_member(key.clone(), variant.clone())?
-            .1
-            .positions()
-            .get(position);
+            .union_member(key.clone(), variant.clone())
+            .and_then(|(_, member)| member.positions().get(position)));
     }
-    match program.types().composite(key.clone())?.shape() {
+    let Some(declaration) = program.types().composite(key, bounds, storage)? else {
+        return Ok(None);
+    };
+    Ok(match declaration.shape() {
         CompositeShape::Record(fields) => fields.get(position).map(|field| field.value_type()),
         CompositeShape::Tuple(positions) => positions.get(position),
         CompositeShape::Union(_) => None,
-    }
+    })
 }
