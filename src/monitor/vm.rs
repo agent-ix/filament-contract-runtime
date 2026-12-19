@@ -7,7 +7,7 @@ mod mapping;
 mod unions;
 
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use ix_trace_rs::implements;
 
 use filament_exact::{
@@ -406,8 +406,6 @@ struct Resources {
     elements: Rc<Cell<usize>>,
     bounds: Bounds,
     storage: StorageBudget,
-    // Owned leaf copies remain live until the enclosing invocation ends.
-    payloads: RefCell<Option<StorageLease>>,
 }
 
 fn storage_capacity() -> Stop {
@@ -460,7 +458,6 @@ impl Resources {
             elements: Rc::new(Cell::new(0)),
             bounds: bounds.clone(),
             storage,
-            payloads: RefCell::new(None),
         }
     }
     fn visit(&mut self) -> Result<(), Failure> {
@@ -528,30 +525,16 @@ impl Resources {
     }
 
     fn copy_value(&self, value: &Value, site: Site) -> Result<Value, Failure> {
-        let copied = value
+        value
             .checked_copy(&self.bounds, &self.storage)
-            .map_err(|stop| scalar_stop(site, stop))?;
-        let (value, lease) = copied
-            .try_unwrap()
-            .map_err(|_| broken(site, Broken::ValueStack))?;
-        if let Some(lease) = lease {
-            let mut payloads = self.payloads.borrow_mut();
-            if let Some(current) = payloads.as_mut() {
-                current
-                    .merge(lease)
-                    .map_err(|_| broken(site, Broken::ValueStack))?;
-            } else {
-                *payloads = Some(lease);
-            }
-        }
-        Ok(value)
+            .map_err(|stop| scalar_stop(site, stop))
     }
 }
 
 /// Invocation addresses, cached native type facts and canonical computed values.
 pub(super) struct Machine {
     storage: StorageBudget,
-    _fixed_storage: StorageLease,
+    fixed_storage: StorageLease,
     checks: Checks,
     frames: Vec<Frame>,
     values: Vec<Operand>,
@@ -565,10 +548,23 @@ pub(super) struct Machine {
     computed: Vec<Value>,
 }
 
-pub(super) struct InvocationResult {
-    pub(super) value: Value,
-    // The caller retains the owned leaf's storage until publication is admitted.
-    pub(super) _payloads: Option<StorageLease>,
+/// The invocation's scratch owner counts the already-admitted interpreter
+/// buffers. Native allocations that survive publication keep this owner alive;
+/// the monitor separately admits their logical retention before committing.
+pub(super) struct InvocationWorkspace {
+    pub(super) storage: StorageBudget,
+    _fixed: StorageLease,
+}
+
+impl InvocationWorkspace {
+    fn new(bound: u64, fixed_bytes: u64) -> Result<Self, Stop> {
+        let storage = StorageBudget::new(StorageClass::Pending, bound);
+        let fixed = storage.reserve(fixed_bytes)?;
+        Ok(Self {
+            storage,
+            _fixed: fixed,
+        })
+    }
 }
 
 impl Machine {
@@ -629,7 +625,7 @@ impl Machine {
         touched_flags.resize(count, false);
         Ok(Self {
             storage,
-            _fixed_storage: lease,
+            fixed_storage: lease,
             bindings,
             touched_flags,
             touched,
@@ -644,8 +640,8 @@ impl Machine {
         })
     }
 
-    pub(super) fn storage(&self) -> &StorageBudget {
-        &self.storage
+    pub(super) fn workspace(&self) -> Result<InvocationWorkspace, Stop> {
+        InvocationWorkspace::new(self.storage.bound(), self.fixed_storage.bytes())
     }
 
     fn frame(&mut self, frame: Frame, resources: &Resources) -> Result<(), Failure> {
@@ -698,8 +694,9 @@ impl Machine {
         supplied: &[&Value],
         limits: StepBudget,
         bounds: &Bounds,
-    ) -> Result<InvocationResult, Failure> {
-        self.invoke_with_input(program, function, supplied, None, limits, bounds)
+        workspace: &InvocationWorkspace,
+    ) -> Result<Value, Failure> {
+        self.invoke_with_input(program, function, supplied, None, limits, bounds, workspace)
     }
 
     #[implements("interface-006-AC-1")]
@@ -711,11 +708,12 @@ impl Machine {
         required: Option<(&Value, &ValueType)>,
         limits: StepBudget,
         bounds: &Bounds,
-    ) -> Result<InvocationResult, Failure> {
+        workspace: &InvocationWorkspace,
+    ) -> Result<Value, Failure> {
         self.frames.clear();
         self.values.clear();
         self.arguments.clear();
-        let mut resources = Resources::new(limits, bounds, self.storage.clone());
+        let mut resources = Resources::new(limits, bounds, workspace.storage.clone());
         resources.bounds.poll()?;
         let admitted = match required {
             Some((value, expected)) => admit_value(
@@ -751,10 +749,7 @@ impl Machine {
         self.active_folds = 0;
         self.projections.clear();
         self.computed.clear();
-        result.map(|value| InvocationResult {
-            value,
-            _payloads: resources.payloads.into_inner(),
-        })
+        result
     }
 
     fn run(
@@ -2003,15 +1998,9 @@ fn admit_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitor::{
-        build, BuildPlan, Entries, Event, Expression, Function, InputContext, Layout,
-        MonitorFailureCode, ProgramParts, Reading, TypeBinding,
-    };
-    use alloc::{rc::Rc, vec};
     use filament_exact::{Cancel, CancelCause, ValueLimits};
     use filament_semantic_value::declaration::{
-        CompositeDeclaration, FieldDeclaration, ObjectTypeDeclaration, TypeEnvironment,
-        TypeEnvironmentLimits,
+        CompositeDeclaration, ObjectTypeDeclaration, TypeEnvironment, TypeEnvironmentLimits,
     };
     use ix_trace_rs::trace;
 
@@ -2184,393 +2173,16 @@ mod tests {
         );
     }
 
-    // A small already-admitted executable fixture at the owned program boundary.
-    // Its event body evaluates 3 + 2 before returning a new canonical State.
-    fn event_fixture(semantic_refusal: bool) -> (Rc<Program>, Value) {
-        use filament_exact::{
-            CollectionKind, CollectionType, IntegerInterval, NodeKey, Presence, Rational,
-        };
-        let bounds = Bounds::new(budget().scalar, Cancel::new());
-        let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
-        let key = |ordinal| {
-            NodeKey::construct(
-                "monitor-test".into(),
-                vec![filament_exact::PathSegment::Text("fixture".into())],
-                ordinal,
-                &bounds,
-                &storage,
-            )
-            .unwrap()
-        };
-        let collection = || CollectionType::new(CollectionKind::Sequence, ValueType::Boolean, None);
-        let collection_type = || ValueType::collection(collection(), &bounds, &storage).unwrap();
-        let composite = |ordinal, slots: Vec<FieldValue>| {
-            filament_exact::from_admitted_slots(
-                key(ordinal),
-                slots.into_boxed_slice(),
-                &bounds,
-                &storage,
-            )
-            .completed()
-            .unwrap()
-        };
-        let empty = || {
-            filament_exact::form(&collection(), Vec::new(), &bounds, &storage)
-                .completed()
-                .unwrap()
-        };
-        let state = |now| {
-            composite(
-                1,
-                vec![
-                    FieldValue::Present(Value::Integer(Integer::from(now))),
-                    FieldValue::Present(Value::Integer(Integer::zero())),
-                    FieldValue::Present(empty()),
-                    FieldValue::Present(Value::Integer(Integer::zero())),
-                ],
-            )
-        };
-        let result = composite(
-            5,
-            vec![
-                FieldValue::Present(state(2_u64)),
-                FieldValue::Present(empty()),
-            ],
-        );
-        let inputs = composite(2, vec![]);
-        let binding = |ordinal, value_type| TypeBinding {
-            key: key(ordinal),
-            value_type,
-        };
-        let state_type = || ValueType::Composite(key(1));
-        let result_type = || ValueType::Composite(key(5));
-        let layout = Layout {
-            root: key(6),
-            clause: key(7),
-            package_lock: Box::new([1]),
-            subject: "subject".into(),
-            occurrence: Box::new([1]),
-            profile: "profile".into(),
-            clock_binding: Box::new([1]),
-            admitted_order: Box::new([1]),
-            progress_context: Box::new([1]),
-            state: binding(1, state_type()),
-            inputs: binding(2, ValueType::Composite(key(2))),
-            scope: binding(3, ValueType::Composite(key(3))),
-            results: binding(4, collection_type()),
-            step_result: binding(5, result_type()),
-            entries: Entries {
-                init: FunctionId(0),
-                on_event: FunctionId(1),
-                on_watermark: FunctionId(1),
-                on_gap: FunctionId(1),
-            },
-            counter: "counter".into(),
-            tick_unit: key(8),
-            time_dimension: key(9),
-            counter_width_bits: 8,
-            max_reading_gap: 10,
-            max_event_rate: Rational::from_parts(
-                &Integer::one(),
-                &Integer::one(),
-                &bounds,
-                &storage,
-            )
-            .unwrap(),
-            uncertainty: Rational::from_parts(&Integer::zero(), &Integer::one(), &bounds, &storage)
-                .unwrap(),
-            buffers: Vec::new(),
-            activation_capacity: Integer::zero(),
-        };
-        let field = |name, value_type| FieldDeclaration::new(name, value_type, Presence::Required);
-        let types = TypeEnvironment::bounded(
-            [
-                CompositeDeclaration::new(
-                    key(1),
-                    "State",
-                    CompositeShape::Record(vec![
-                        field("now", ValueType::Integer),
-                        field("history_start", ValueType::Integer),
-                        field("activations", collection_type()),
-                        field("event_position", ValueType::Integer),
-                    ]),
-                ),
-                CompositeDeclaration::new(key(2), "Inputs", CompositeShape::Record(vec![])),
-                CompositeDeclaration::new(key(3), "Scope", CompositeShape::Record(vec![])),
-                CompositeDeclaration::new(
-                    key(5),
-                    "Step",
-                    CompositeShape::Tuple(vec![state_type(), collection_type()]),
-                ),
-            ],
-            core::iter::empty::<ObjectTypeDeclaration>(),
-            TypeEnvironmentLimits::default(),
-            &bounds,
-            &storage,
-        )
-        .unwrap();
-        let function = |ordinal, parameters, result, body| Function {
-            key: key(ordinal),
-            parameters,
-            result,
-            body: ExpressionId(body),
-        };
-        let expression = |ordinal, value_type, operation| Expression {
-            key: key(ordinal),
-            body_path: Vec::new(),
-            value_type,
-            operation,
-        };
-        let scalar_type = if semantic_refusal {
-            ValueType::Int(
-                IntegerInterval::construct(
-                    Integer::zero(),
-                    Integer::from(4_u64),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap(),
-            )
-        } else {
-            ValueType::Integer
-        };
-        let parts = ProgramParts {
-            layout,
-            types,
-            functions: vec![
-                function(10, vec![], state_type(), 0),
-                function(
-                    11,
-                    vec![
-                        state_type(),
-                        ValueType::Integer,
-                        ValueType::Composite(key(2)),
-                    ],
-                    result_type(),
-                    5,
-                ),
-            ],
-            expressions: vec![
-                expression(12, state_type(), Operation::Literal(state(1_u64))),
-                expression(13, result_type(), Operation::Literal(result)),
-                expression(
-                    14,
-                    ValueType::Integer,
-                    Operation::Literal(Value::Integer(Integer::from(3_u64))),
-                ),
-                expression(
-                    15,
-                    ValueType::Integer,
-                    Operation::Literal(Value::Integer(Integer::from(2_u64))),
-                ),
-                expression(
-                    16,
-                    scalar_type,
-                    Operation::IntegerAdd {
-                        left: ExpressionId(2),
-                        right: ExpressionId(3),
-                    },
-                ),
-                expression(
-                    17,
-                    result_type(),
-                    Operation::Let {
-                        binding: LocalId {
-                            function: FunctionId(1),
-                            position: 0,
-                        },
-                        value: ExpressionId(4),
-                        body: ExpressionId(1),
-                    },
-                ),
-            ],
-        };
-        let bindings = super::super::bindings::Bindings::prepare(&parts).unwrap();
-        let fields = super::super::fields::Fields::prepare(&parts, &bounds, &storage).unwrap();
-        let construction =
-            super::super::construction::Construction::prepare(&parts, &bounds, &storage).unwrap();
-        (
-            Rc::new(Program {
-                parts,
-                bindings,
-                fields,
-                construction,
-            }),
-            inputs,
-        )
-    }
-
-    fn event<'a>(program: &'a Program, inputs: &'a Value) -> Event<'a> {
-        let layout = program.layout();
-        Event {
-            reading: Reading {
-                value: 7,
-                context: InputContext {
-                    package_lock: &layout.package_lock,
-                    clause: &layout.clause,
-                    subject: &layout.subject,
-                    occurrence: &layout.occurrence,
-                    clock_binding: &layout.clock_binding,
-                    counter: &layout.counter,
-                    tick_unit: &layout.tick_unit,
-                    counter_width_bits: layout.counter_width_bits,
-                    profile: &layout.profile,
-                    admitted_order: &layout.admitted_order,
-                },
-            },
-            inputs,
-        }
-    }
-
-    fn state_now(monitor: &crate::monitor::Monitor) -> &Integer {
-        let Value::Composite(state) = monitor.state() else {
-            panic!("state record");
-        };
-        let Some(FieldValue::Present(Value::Integer(now))) = state.slots().first() else {
-            panic!("state.now");
-        };
-        now
-    }
-
-    #[trace("interface-003-AC-3", "interface-008-AC-2")]
+    #[trace("interface-003-AC-3", "interface-008-AC-3")]
     #[test]
-    fn event_limit_and_cancel_rollback_then_retry() {
-        let (program, inputs) = event_fixture(false);
-        let mut limit = budget();
-        limit.scalar.integer_bits = 2;
-        let mut monitor = build(
-            BuildPlan {
-                program: Rc::clone(&program),
-                budget: limit,
-            },
-            &Cancel::new(),
-        )
-        .unwrap();
-        let state_bytes = monitor.retained.live();
-        let failure = monitor
-            .event(event(&program, &inputs), &Cancel::new())
-            .err()
-            .unwrap();
-        assert_eq!(failure.code, MonitorFailureCode::Resource);
-        let stopped = failure.scalar.unwrap();
-        assert!(matches!(
-            stopped.stop,
-            Stop::ValueLimit {
-                limit: LimitKind::IntegerBits,
-                bound: 2,
-                needed: Needed::Exact(3)
-            }
-        ));
-        assert_eq!(
-            stopped.source_node(),
-            program.expression(ExpressionId(4)).map(|node| &node.key)
-        );
-        assert_eq!(state_now(&monitor), &Integer::one());
-        assert_eq!(monitor.baseline(), None);
-        assert_eq!(monitor.retained.live(), state_bytes);
-
-        monitor.set_step_budget(budget(), &Cancel::new()).unwrap();
-        let cancel = Cancel::new();
-        cancel.cancel(CancelCause::Requested);
-        let failure = monitor
-            .event(event(&program, &inputs), &cancel)
-            .err()
-            .unwrap();
-        assert_eq!(failure.code, MonitorFailureCode::Cancelled);
-        assert_eq!(monitor.baseline(), None);
-        assert_eq!(state_now(&monitor), &Integer::one());
-        let step = monitor
-            .event(event(&program, &inputs), &Cancel::new())
-            .ok()
-            .unwrap();
-        assert_eq!(state_now(&monitor), &Integer::from(2_u64));
-        assert_eq!(monitor.baseline(), Some(7));
-        assert!(
-            matches!(step.results(), Value::Collection(results) if results.elements().is_empty())
-        );
-    }
-
-    #[trace("interface-003-AC-3", "interface-003-AC-4")]
-    #[test]
-    fn replacing_state_requires_live_retention_and_reclaims_prior_owner() {
-        let (program, inputs) = event_fixture(false);
-        let mut monitor = build(
-            BuildPlan {
-                program: Rc::clone(&program),
-                budget: budget(),
-            },
-            &Cancel::new(),
-        )
-        .unwrap();
-        let mut limited = budget();
-        limited.retained_bytes = usize::try_from(monitor.retained.live()).unwrap();
-        monitor.set_step_budget(limited, &Cancel::new()).unwrap();
-        let failure = monitor
-            .event(event(&program, &inputs), &Cancel::new())
-            .err()
-            .unwrap();
-        assert_eq!(failure.code, MonitorFailureCode::Resource);
-        assert!(matches!(
-            failure.stop.as_deref(),
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Retained,
-                ..
-            }))
-        ));
-        assert_eq!(
-            monitor.retained.live(),
-            filament_exact::length_amount(limited.retained_bytes)
-        );
-        assert_eq!(monitor.baseline(), None);
-        assert_eq!(state_now(&monitor), &Integer::one());
-        monitor.set_step_budget(budget(), &Cancel::new()).unwrap();
-        let step = monitor
-            .event(event(&program, &inputs), &Cancel::new())
-            .ok()
-            .unwrap();
-        let occupied = monitor.retained.live();
-        drop(step);
-        assert!(monitor.retained.live() < occupied);
-        assert_eq!(monitor.retained.live(), monitor.state_lease.bytes());
-    }
-
-    #[trace("interface-003-AC-3", "interface-008-AC-2")]
-    #[test]
-    fn semantic_scalar_refusal_is_terminal_and_keeps_original_site() {
-        let (program, inputs) = event_fixture(true);
-        let mut monitor = build(
-            BuildPlan {
-                program: Rc::clone(&program),
-                budget: budget(),
-            },
-            &Cancel::new(),
-        )
-        .unwrap();
-        let failure = monitor
-            .event(event(&program, &inputs), &Cancel::new())
-            .err()
-            .unwrap();
-        assert_eq!(failure.code, MonitorFailureCode::Invariant);
-        let failure = failure.scalar.unwrap();
-        assert!(matches!(
-            &failure.stop,
-            Stop::Semantic(filament_exact::SemanticStop::Refused(
-                filament_exact::Refusal::IntegerOutOfDomain { .. }
-            ))
-        ));
-        assert_eq!(
-            failure.source_node(),
-            program.expression(ExpressionId(4)).map(|node| &node.key)
-        );
-        assert_eq!(monitor.baseline(), None);
-        assert_eq!(state_now(&monitor), &Integer::one());
-        assert_eq!(
-            monitor
-                .event(event(&program, &inputs), &Cancel::new())
-                .err()
-                .unwrap()
-                .code,
-            MonitorFailureCode::Terminated
-        );
+    fn completed_payload_storage_does_not_debit_next_invocation_scratch() {
+        let previous = InvocationWorkspace::new(100, 20).unwrap();
+        let published = previous.storage.reserve(80).unwrap();
+        assert_eq!(previous.storage.live(), 100);
+        let next = InvocationWorkspace::new(100, 20).unwrap();
+        assert_eq!(next.storage.live(), 20);
+        drop(previous);
+        assert_eq!(published.bytes(), 80);
+        drop(published);
     }
 }

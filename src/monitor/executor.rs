@@ -231,8 +231,11 @@ impl Monitor {
         let bounds = Bounds::new(budget.scalar, cancel.clone());
         let machine = vm::Machine::new(&self.program, budget, &bounds)
             .map_err(|failure| build_failure(&self.program, failure))?;
+        let workspace = machine
+            .workspace()
+            .map_err(|stop| build_failure(&self.program, stop.into()))?;
         let retained = retained_budget(budget);
-        let state_lease = retain_value(&self.state, &bounds, machine.storage(), &retained)
+        let state_lease = retain_value(&self.state, &bounds, &workspace.storage, &retained)
             .map_err(|failure| build_failure(&self.program, failure))?;
         let progress_lease = self
             .progress
@@ -259,6 +262,9 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
     let bounds = Bounds::new(plan.budget.scalar, cancel.clone());
     let mut machine = vm::Machine::new(&plan.program, plan.budget, &bounds)
         .map_err(|failure| build_failure(&plan.program, failure))?;
+    let workspace = machine
+        .workspace()
+        .map_err(|stop| build_failure(&plan.program, stop.into()))?;
     let value = machine
         .invoke(
             &plan.program,
@@ -266,9 +272,10 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
             &[],
             plan.budget,
             &bounds,
+            &workspace,
         )
         .map_err(|failure| build_failure(&plan.program, failure))?;
-    let Value::Composite(_) = value.value else {
+    let Value::Composite(_) = value else {
         return Err(build_failure(
             &plan.program,
             vm::Failure::Invariant {
@@ -278,7 +285,7 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
         ));
     };
     let layout = plan.program.layout();
-    if let Some(cause) = state_defect(layout, &value.value) {
+    if let Some(cause) = state_defect(layout, &value) {
         return Err(build_failure(
             &plan.program,
             vm::Failure::Invariant {
@@ -288,9 +295,9 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
         ));
     }
     let retained = retained_budget(plan.budget);
-    let state_lease = retain_value(&value.value, &bounds, machine.storage(), &retained)
+    let state_lease = retain_value(&value, &bounds, &workspace.storage, &retained)
         .map_err(|failure| build_failure(&plan.program, failure))?;
-    let state = value.value;
+    let state = value;
     Ok(Monitor {
         program: plan.program,
         state,
@@ -530,7 +537,9 @@ fn stop_code(stop: &Stop) -> MonitorFailureCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::Integer;
+    use filament_exact::{
+        CancelCause, Integer, LimitKind, Needed, PhysicalStop, Refusal, SemanticStop, ValueLimits,
+    };
     use ix_trace_rs::trace;
 
     fn within(buffer: usize, activations: usize) -> bool {
@@ -554,5 +563,74 @@ mod tests {
     fn state_bound_refuses_one_buffer_element_or_activation_beyond() {
         assert!(!within(24, 2));
         assert!(!within(23, 3));
+    }
+
+    #[trace("interface-003-AC-3", "interface-003-AC-4")]
+    #[test]
+    fn retained_replacement_admits_new_owner_before_prior_release() {
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 32,
+                decimal_digits: 32,
+                scale_expansion: 32,
+                text_input_bytes: 32,
+                text_scalars: 32,
+                normalized_scalars: 32,
+                unit_edges: 32,
+                value_occurrences: 32,
+            },
+            Cancel::new(),
+        );
+        let scratch = StorageBudget::new(StorageClass::Workspace, 4096);
+        let value = Value::Boolean(true);
+        let bytes =
+            filament_exact::length_amount(value.checked_retained_bytes(&bounds, &scratch).unwrap());
+        let retained = StorageBudget::new(StorageClass::Retained, bytes);
+        let prior = retain_value(&value, &bounds, &scratch, &retained)
+            .ok()
+            .unwrap();
+        assert!(
+            matches!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained),
+            Err(vm::Failure::Kernel(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Retained, bound, requested: Needed::Exact(requested)
+            }))) if bound == bytes && requested == bytes.saturating_mul(2))
+        );
+        assert_eq!(prior.bytes(), bytes);
+        assert_eq!(retained.live(), bytes);
+        drop(prior);
+        assert!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained).is_ok());
+    }
+
+    #[trace("interface-003-AC-3", "interface-008-AC-2")]
+    #[test]
+    fn shared_stops_keep_cancellation_resource_and_semantic_classes_distinct() {
+        assert_eq!(
+            stop_code(&Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }),
+            MonitorFailureCode::Cancelled
+        );
+        assert_eq!(
+            stop_code(&Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 2,
+                needed: Needed::Exact(3)
+            }),
+            MonitorFailureCode::Resource
+        );
+        assert_eq!(
+            stop_code(&Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 16
+            })),
+            MonitorFailureCode::Resource
+        );
+        assert_eq!(
+            stop_code(&Stop::Semantic(SemanticStop::Refused(
+                Refusal::CheckedInvariant {
+                    cause: filament_exact::CheckedInvariantCause::CollectionElementNotAdmitted
+                }
+            ))),
+            MonitorFailureCode::Invariant
+        );
     }
 }

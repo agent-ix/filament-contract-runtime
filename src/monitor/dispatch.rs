@@ -46,13 +46,17 @@ impl Monitor {
             return Err(input::refused(InputRefusal::ProgressRegression));
         }
         let bounds = Bounds::new(self.budget.scalar, cancel.clone());
+        let workspace = self
+            .machine
+            .workspace()
+            .map_err(|stop| self.failed(stop.into()))?;
         let progress_lease = retain_progress(watermark.inclusive_boundary, &bounds, &self.retained)
             .map_err(|failure| self.failed(failure))?;
         let boundary = match filament_exact::evaluate_integer_arithmetic(
             IntegerArithmetic::Add(watermark.inclusive_boundary, &Integer::zero()),
             None,
             &bounds,
-            self.machine.storage(),
+            &workspace.storage,
         ) {
             Outcome::Completed(value) => Value::Integer(value),
             Outcome::Stopped(stop) => return Err(self.failed(vm::Failure::Kernel(stop))),
@@ -67,10 +71,11 @@ impl Monitor {
                 Some((watermark.scope, &self.program.layout().scope.value_type)),
                 self.budget,
                 &bounds,
+                &workspace,
             )
             .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value.value, function, &bounds)?;
+            self.step_values(&value, function, &bounds, &workspace)?;
         let Value::Integer(boundary) = boundary else {
             return Err(self.failed(vm::Failure::Invariant {
                 site: vm::Site::Function(function),
@@ -118,6 +123,10 @@ impl Monitor {
         };
         let delta_value = Value::Integer(filament_exact::Integer::from(delta));
         let bounds = Bounds::new(self.budget.scalar, cancel.clone());
+        let workspace = self
+            .machine
+            .workspace()
+            .map_err(|stop| build_failure(&self.program, stop.into()))?;
         let gap = self.baseline.is_some() && delta > layout.max_reading_gap;
         let function = if gap {
             layout.entries.on_gap
@@ -125,7 +134,7 @@ impl Monitor {
             layout.entries.on_event
         };
         delta_value
-            .checked_retained_bytes(&bounds, self.machine.storage())
+            .checked_retained_bytes(&bounds, &workspace.storage)
             .map_err(|stop| build_failure(&self.program, vm::Failure::Kernel(stop)))?;
         // Both routes admit the event captures before any source body executes.
         // The gap entry deliberately receives no event and owns all affected-instance semantics.
@@ -137,6 +146,7 @@ impl Monitor {
                 Some((event.inputs, &layout.inputs.value_type)),
                 self.budget,
                 &bounds,
+                &workspace,
             )
         } else {
             self.machine.invoke_with_input(
@@ -146,11 +156,12 @@ impl Monitor {
                 Some((event.inputs, &layout.inputs.value_type)),
                 self.budget,
                 &bounds,
+                &workspace,
             )
         }
         .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value.value, function, &bounds)?;
+            self.step_values(&value, function, &bounds, &workspace)?;
         self.state = state;
         self.state_lease = state_lease;
         self.baseline = Some(event.reading.value);
@@ -181,6 +192,7 @@ impl Monitor {
         value: &Value,
         function: FunctionId,
         bounds: &Bounds,
+        workspace: &vm::InvocationWorkspace,
     ) -> Result<(Value, Value, StorageLease, StorageLease), MonitorFailure> {
         if let Value::Composite(tuple) = value {
             if let (
@@ -196,11 +208,10 @@ impl Monitor {
                         cause,
                     }));
                 }
-                let state_lease =
-                    retain_value(&state, bounds, self.machine.storage(), &self.retained)
-                        .map_err(|failure| self.failed(failure))?;
+                let state_lease = retain_value(&state, bounds, &workspace.storage, &self.retained)
+                    .map_err(|failure| self.failed(failure))?;
                 let results_lease =
-                    retain_value(&results, bounds, self.machine.storage(), &self.retained)
+                    retain_value(&results, bounds, &workspace.storage, &self.retained)
                         .map_err(|failure| self.failed(failure))?;
                 bounds
                     .poll()
