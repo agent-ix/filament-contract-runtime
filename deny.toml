@@ -28,6 +28,7 @@ exceptions = [
     { allow = ["AGPL-3.0-or-later"], crate = "filament-semantic-value" },
     { allow = ["AGPL-3.0-or-later"], crate = "filament-canonical" },
     { allow = ["AGPL-3.0-or-later"], crate = "filament-canonical-derive" },
+    { allow = ["AGPL-3.0-or-later"], crate = "ix-trace-rs" },
 ]
 
 [bans]
@@ -40,8 +41,8 @@ version = 2
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Only shared first-party repositories
-# and dev-only ix-trace-rs tooling are admitted. FSL's monorepo source is denied.
+# Only shared first-party repositories and ix-trace-rs tooling are admitted.
+# FSL's monorepo source is denied.
 # The license check excludes dev dependencies; the source guard still checks Git origins.
 allow-git = [
     "https://github.com/agent-ix/filament-exact",
