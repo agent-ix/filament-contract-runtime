@@ -2,11 +2,14 @@
 //! Operating limits, independent of the admitted plan's semantic capacities.
 
 use alloc::rc::Rc;
-use core::cell::RefCell;
+use core::{cell::RefCell, fmt};
 use filament_exact::{
-    Integer, Needed, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease, ValueLimits,
+    Integer, Needed, NodeKey, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease,
+    ValueArc, ValueLimits,
 };
 use ix_trace_rs::implements;
+
+use super::{executor::source_node, ExecutionSite, Program};
 
 /// Per-invocation operating limits supplied when building a monitor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +42,6 @@ pub enum StepResource {
 }
 
 /// A non-verdict operating stop; no transition may commit after it.
-#[derive(Debug, Eq, PartialEq)]
 pub struct StepResourceStop {
     /// Resource that stopped progress.
     pub resource: StepResource,
@@ -49,18 +51,57 @@ pub struct StepResourceStop {
     pub spent: u128,
     /// Denied additional request in that resource's native unit.
     pub requested: Integer,
+    /// The selected expression or function whose next resource request was denied.
+    pub site: Option<ExecutionSite>,
+    pub(super) program: Option<ValueArc<Program>>,
 }
 
 impl StepResourceStop {
-    pub(super) fn storage(requested: usize) -> Self {
+    /// Borrow the selected source identity when execution has identified a site.
+    pub fn source_node(&self) -> Option<&NodeKey> {
+        source_node(self.program.as_deref()?, self.site?)
+    }
+
+    pub(super) fn storage(requested: usize, site: Option<ExecutionSite>) -> Self {
         Self {
             resource: StepResource::Storage,
             limit: None,
             spent: 0,
             requested: Integer::from(requested),
+            site,
+            program: None,
         }
     }
 }
+
+impl fmt::Debug for StepResourceStop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StepResourceStop")
+            .field("resource", &self.resource)
+            .field("limit", &self.limit)
+            .field("spent", &self.spent)
+            .field("requested", &self.requested)
+            .field("site", &self.site)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for StepResourceStop {
+    fn eq(&self, other: &Self) -> bool {
+        self.resource == other.resource
+            && self.limit == other.limit
+            && self.spent == other.spent
+            && self.requested == other.requested
+            && self.site == other.site
+            && match (&self.program, &other.program) {
+                (Some(left), Some(right)) => ValueArc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for StepResourceStop {}
 
 /// One retention owner shared by the monitor's state and all outstanding steps.
 /// Replacing the operating ceiling moves the aggregate native lease while its

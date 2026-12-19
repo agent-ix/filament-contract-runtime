@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use filament_exact::{
-    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, Presence, StorageBudget, StorageLease,
-    ValueType,
+    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, NodeRankTable, Presence, StorageBudget,
+    StorageLease, ValueType,
 };
 use filament_semantic_value::{
     declaration::{CompositeShape, TypeCheckError},
@@ -13,8 +13,9 @@ use filament_semantic_value::{
 };
 
 use super::program::{
-    preparation_capacity, preparation_lease, preparation_vec, reserve_preparation, Expression,
-    ExpressionId, FunctionId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
+    preparation_capacity, preparation_lease, preparation_order, preparation_rank, preparation_sort,
+    preparation_vec, reserve_preparation, Expression, ExpressionId, FunctionId, Operation,
+    ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
 };
 
 fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
@@ -41,12 +42,33 @@ pub(super) fn validate(
     validate_layout(parts, bounds, storage)?;
     let mut function_scratch = preparation_lease(storage, None)?;
     let mut functions = preparation_vec(parts.functions.len(), &mut function_scratch, None)?;
-    functions.extend(parts.functions.iter().map(|function| &function.key));
-    functions.sort_unstable();
+    let ranks = NodeRankTable::build_bounded(
+        parts.functions.iter().map(|function| &function.key),
+        parts.functions.len(),
+        bounds,
+        storage,
+    )
+    .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+    for function in &parts.functions {
+        functions.push((
+            preparation_rank(&ranks, &function.key, bounds)?,
+            &function.key,
+        ));
+    }
+    drop(ranks);
+    preparation_sort(&mut functions, |left, right| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+        Ok(left.0.cmp(&right.0))
+    })?;
     for pair in functions.windows(2) {
         if let [left, right] = pair {
-            if left == right {
-                return Err(refusal(Code::DuplicateKey, Some(left)));
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+            if left.0 == right.0 {
+                return Err(refusal(Code::DuplicateKey, Some(left.1)));
             }
         }
     }
@@ -154,6 +176,9 @@ pub(super) fn validate(
                 let ValueType::Composite(key) = &receiver.value_type else {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 };
+                bounds
+                    .poll()
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
                 if member.owner() != &MemberOwner::Node(key.clone()) {
                     return Err(refusal(Code::InvalidReference, Some(&value.key)));
                 }
@@ -347,31 +372,48 @@ pub(super) fn validate(
     let (owners, _owner_scratch) = validate_expression_graph(parts, bounds, storage)?;
     let mut expression_scratch = preparation_lease(storage, None)?;
     let mut expressions = preparation_vec(parts.expressions.len(), &mut expression_scratch, None)?;
-    expressions.extend(
-        parts
-            .expressions
-            .iter()
-            .zip(&owners)
-            .map(|(value, owner)| (&value.key, value.body_path.as_slice(), *owner)),
-    );
-    expressions.sort_unstable_by(|left, right| {
-        (left.0, left.1, left.2.function.map(|id| id.0)).cmp(&(
-            right.0,
-            right.1,
-            right.2.function.map(|id| id.0),
-        ))
-    });
+    let ranks = NodeRankTable::build_bounded(
+        parts.expressions.iter().map(|value| &value.key),
+        parts.expressions.len(),
+        bounds,
+        storage,
+    )
+    .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+    for (value, owner) in parts.expressions.iter().zip(&owners) {
+        let rank = preparation_rank(&ranks, &value.key, bounds)?;
+        expressions.push((rank, &value.key, value.body_path.as_slice(), *owner));
+    }
+    drop(ranks);
+    preparation_sort(&mut expressions, |left, right| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+        let rank = left.0.cmp(&right.0);
+        if !rank.is_eq() {
+            return Ok(rank);
+        }
+        let path = preparation_order(left.2, right.2, bounds, Some(left.1))?;
+        Ok(path.then_with(|| {
+            left.3
+                .function
+                .map(|id| id.0)
+                .cmp(&right.3.function.map(|id| id.0))
+        }))
+    })?;
     for pair in expressions.windows(2) {
         if let [left, right] = pair {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
             if left.0 == right.0
-                && left.1 == right.1
-                && (left.2.mixed
-                    || right.2.mixed
-                    || left.2.function.is_none()
-                    || right.2.function.is_none()
-                    || left.2.function == right.2.function)
+                && preparation_order(left.2, right.2, bounds, Some(left.1))?.is_eq()
+                && (left.3.mixed
+                    || right.3.mixed
+                    || left.3.function.is_none()
+                    || right.3.function.is_none()
+                    || left.3.function == right.3.function)
             {
-                return Err(refusal(Code::DuplicateKey, Some(left.0)));
+                return Err(refusal(Code::DuplicateKey, Some(left.1)));
             }
         }
     }
@@ -465,15 +507,23 @@ fn validate_layout(
     {
         return Err(invalid());
     }
-    let unit_id = parts
-        .types
-        .units()
-        .ids()
-        .find(|id| id.declared_key() == Some(&layout.tick_unit))
-        .ok_or_else(invalid)?;
+    let mut unit_id = None;
+    for id in parts.types.units().ids() {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&layout.tick_unit)))?;
+        if id.declared_key() == Some(&layout.tick_unit) {
+            unit_id = Some(id);
+            break;
+        }
+    }
+    let unit_id = unit_id.ok_or_else(invalid)?;
     let Some(QuantityUnit::Declared(unit)) = parts.types.units().get(unit_id) else {
         return Err(invalid());
     };
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&layout.tick_unit)))?;
     if unit.dimension_node() != layout.time_dimension {
         return Err(invalid());
     }
@@ -481,6 +531,9 @@ fn validate_layout(
         let [left, right] = pair else {
             return Err(invalid());
         };
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&left.owner)))?;
         if left.owner >= right.owner {
             return Err(invalid());
         }
@@ -498,6 +551,9 @@ fn validate_layout(
             .map_err(|error| type_refusal(error, Some(&binding.key)))?;
     }
     for binding in [&layout.state, &layout.inputs, &layout.scope] {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&binding.key)))?;
         if binding.value_type != ValueType::Composite(binding.key.clone())
             || !matches!(
                 parts
@@ -521,6 +577,9 @@ fn validate_layout(
     let ValueType::Composite(tuple_key) = &layout.step_result.value_type else {
         return Err(invalid());
     };
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(tuple_key)))?;
     if tuple_key != &layout.step_result.key {
         return Err(invalid());
     }

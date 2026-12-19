@@ -171,7 +171,8 @@ PR must land before the combined IR-1400 adoption is considered complete.
   refusals with no Program; the exact preparation bound succeeds, one byte less refuses,
   temporary storage releases, and retained storage releases with the last Program reference. The deep
   arena constructs; `try_new` takes `ProgramParts`, `&Bounds` and `&StorageBudget`; discrete limits retain
-  their precise StepResource evidence. Value and storage boundaries and cancellation retain their
+  their precise StepResource evidence and selected execution site, distinguishable
+  from a cancellation at that site. Value and storage boundaries and cancellation retain their
   native typed Stop and transactional cleanup; the refused allocation retains its physical cause; `PathArenaCapacity` reaches `path_capacity` with code `Resource`.
   Held MonitorStep leases remain counted on replacement refusal and successful exact-fit
   replacement, with reclaimed bytes available after step drop.

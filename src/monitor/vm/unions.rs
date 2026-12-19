@@ -105,13 +105,13 @@ impl Machine {
                     return Err(broken(site, Broken::Projection));
                 }
                 let owner = ValueArc::clone(owner);
-                self.slot(resources)?;
+                self.slot(resources, site)?;
                 let index = self.projections.len();
                 self.projections.push(Projection::Union {
                     owner,
                     position: *position,
                 });
-                self.value(Operand::Projection(index), resources)
+                self.value(Operand::Projection(index), resources, site)
             }
             _ => Err(broken(site, Broken::Address)),
         }

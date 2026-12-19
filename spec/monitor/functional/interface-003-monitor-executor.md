@@ -89,7 +89,9 @@ contains `work: u64`, `scalar: ValueLimits`, `stack_frames: usize`,
 Zero is a real ceiling. Each invocation uses shared bounds containing the caller's actual
 cancellation handle. Native scalar failures retain their `Stop` and site in `ScalarFailure`;
 `StepResourceStop` represents discrete interpreter and membership limits, stack/scratch
-and path/allocation capacity. Direct machine stops retain their original Stop. The State,
+and path capacity. A discrete stop after selection retains its `ExecutionSite`, limit,
+spent use and requested amount. The retained Program qualifies that site and
+`source_node()` resolves the original source key. Direct machine stops retain their original Stop. The State,
 including its exact Integer event_position, remains canonical.
 
 One continuation dispatch counts one discrete visit. A nontrivial conformance walk counts

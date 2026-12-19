@@ -61,11 +61,11 @@ impl Machine {
         let source = ValueArc::clone(source);
         // The suspended operation retains one source owner and one result owner.
         for _ in 0..2 {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             self.active_folds = self
                 .active_folds
                 .checked_add(1)
-                .ok_or_else(|| StepResourceStop::storage(1))?;
+                .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         }
         resources
             .check_occurrences(filament_exact::length_amount(source.elements().len()), site)?;
@@ -137,7 +137,7 @@ impl Machine {
             return self.computed_result(outcome, site, resources);
         }
         resources.poll(site)?;
-        self.slot(resources)?;
+        self.slot(resources, site)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {
             owner: ValueArc::clone(&state.source),
@@ -160,7 +160,7 @@ impl Machine {
                 operand,
             });
         } else {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             state.previous_item =
                 self.activate(item_slot, operand, state.scope.invocation, site)?;
             state.bound = true;
@@ -168,7 +168,7 @@ impl Machine {
         state.next = state
             .next
             .checked_add(1)
-            .ok_or_else(|| StepResourceStop::storage(1))?;
+            .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         let scope = state.scope;
         self.frame(Frame::MapBody(state), resources)?;
         self.frame(

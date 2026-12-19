@@ -76,11 +76,11 @@ impl Machine {
         }
         // The suspended fold retains one source owner and one accumulator address.
         for _ in 0..2 {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             self.active_folds = self
                 .active_folds
                 .checked_add(1)
-                .ok_or_else(|| StepResourceStop::storage(1))?;
+                .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         }
         self.frame(
             Frame::FoldNext(FoldState {
@@ -159,10 +159,10 @@ impl Machine {
                 .active_folds
                 .checked_sub(2)
                 .ok_or_else(|| broken(site, Broken::ValueStack))?;
-            return self.value(state.accumulator, resources);
+            return self.value(state.accumulator, resources, site);
         }
         resources.poll(site)?;
-        self.slot(resources)?;
+        self.slot(resources, site)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {
             owner: ValueArc::clone(&state.source),
@@ -187,21 +187,21 @@ impl Machine {
                 });
             }
         } else {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             state.previous_accumulator = self.activate(
                 accumulator_slot,
                 state.accumulator,
                 state.scope.invocation,
                 site,
             )?;
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             state.previous_item = self.activate(item_slot, item, state.scope.invocation, site)?;
             state.bound = true;
         }
         state.next = state
             .next
             .checked_add(1)
-            .ok_or_else(|| StepResourceStop::storage(1))?;
+            .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         let scope = state.scope;
         self.frame(Frame::FoldBody(state), resources)?;
         self.frame(

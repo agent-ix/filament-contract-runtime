@@ -413,7 +413,7 @@ pub(super) fn state_defect(layout: &super::Layout, state: &Value) -> Option<vm::
     }
 }
 
-fn source_node(program: &Program, site: ExecutionSite) -> Option<&NodeKey> {
+pub(super) fn source_node(program: &Program, site: ExecutionSite) -> Option<&NodeKey> {
     match site {
         ExecutionSite::Expression(id) => program.expression(id).map(|node| &node.key),
         ExecutionSite::Function(id) => program.function(id).map(|node| &node.key),
@@ -467,12 +467,18 @@ pub(super) fn build_failure(program: &ValueArc<Program>, failure: vm::Failure) -
             result.stop = Some(Box::new(stop));
         }
 
-        vm::Failure::Stop(stop) => result.resource = Some(Box::new(stop)),
-        vm::Failure::PathCapacity(capacity) => {
-            result.resource = Some(Box::new(StepResourceStop::storage(capacity.requested)));
+        vm::Failure::Stop(mut stop) => {
+            stop.program = stop.site.map(|_| ValueArc::clone(program));
+            result.resource = Some(Box::new(stop));
+        }
+        vm::Failure::PathCapacity { site, capacity } => {
+            let mut stop = StepResourceStop::storage(capacity.requested, Some(site.into()));
+            stop.program = Some(ValueArc::clone(program));
+            result.resource = Some(Box::new(stop));
             result.path_capacity = Some(Box::new(capacity));
         }
-        vm::Failure::MembershipStop { stop, native } => {
+        vm::Failure::MembershipStop { mut stop, native } => {
+            stop.program = Some(ValueArc::clone(program));
             result.resource = Some(Box::new(stop));
             result.admission = Some(Box::new(AdmissionFailure {
                 site: native.site.into(),

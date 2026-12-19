@@ -157,11 +157,11 @@ This is a planned consumer contract, not an implemented monitor.
   | Walk | Bound | Reservation failure |
   | --- | --- | --- |
   | Layout premises, State fields and buffers, excluding the type checks below | O(S + U) | none allocated |
-  | Function-key and expression-location uniqueness scratch | O(F log F + E log E) work, F and E elements | `ProgramRefusal` `Storage`, typed `storage_failure` |
+  | Function-key and expression-location uniqueness scratch | Kernel bounded structural ranks of reachable keys; O(F log F + E log E) index comparisons, with cancellable flat path comparisons | `ProgramRefusal` `Membership` for native rank stops; `Storage` for RT-owned index storage |
   | Fallible `TypeEnvironment::try_check_type` of the five Layout type bindings, then of each parameter, result and expression type | Shared owner's type-check walk; no RT duplicate type checker | `ProgramRefusal` `Membership` with `EnvironmentError::Stopped` in `membership_failure` |
   | Expression graph, ownership and cycle walk | O(E + D) work, E elements each for colors and owners, explicit pending edges admitted before growth | `ProgramRefusal` `Storage`, typed `storage_failure` |
   | `TypeEnvironment::admits` of each literal and shared type comparisons / declaration lookup | Shared owner's bounded traversal | `ProgramRefusal` `Membership` with the native `EnvironmentError` retained |
-  | Bindings, fields and construction tables, final immutable Program owner | Checked table lengths and shared declaration lengths, fixed owner layout | `ProgramRefusal` `Storage`, typed `storage_failure` |
+  | Bindings, fields and construction tables, final immutable Program owner | Checked table lengths and shared declaration lengths, kernel bounded member-owner ranks, cancellable flat member-name comparisons, fixed owner layout | `ProgramRefusal` `Storage` for RT-owned storage; `Membership` for shared native rank and declaration checks |
 
 - `Program::try_new` SHALL admit its own validation scratch and retained table allocations
   before each allocation or growth. Temporary reservations release when the corresponding
@@ -188,9 +188,9 @@ This is a planned consumer contract, not an implemented monitor.
 
   | Stop | Governing bound | How a test observes it |
   | --- | --- | --- |
-  | `StepResource::Work` | `StepBudget.work` | Measured work minus one returns the stop with `limit`, `spent`, `requested`. |
-  | `StepResource::Stack` | `StepBudget.stack_frames` | Measured depth minus one. |
-  | `StepResource::ScratchElements` | `StepBudget.scratch_elements` | Measured element use minus one. |
+  | `StepResource::Work` | `StepBudget.work` | Measured work minus one returns the stop with `limit`, `spent`, `requested` and selected site. |
+  | `StepResource::Stack` | `StepBudget.stack_frames` | Measured depth minus one identifies the continuation's selected site. |
+  | `StepResource::ScratchElements` | `StepBudget.scratch_elements` | Measured element use minus one identifies the selected operand or builder site. |
   | `PhysicalStop::WorkspaceLimit` | `StepBudget.scratch_bytes`, `retained_bytes` | Needed live bytes minus one; retain native class, bound and request. |
   | `Stop::ValueLimit` | `StepBudget.scalar: ValueLimits` | One value exceeds the selected dimension's bound; an arithmetic stop retains its `ScalarFailure` and site. |
   | Membership discrete visit limit | Remaining shared step budget | `MonitorFailure.admission` holds the `SuppliedAdmissionError::Limit` and arena alongside `StepResource::Work`. |

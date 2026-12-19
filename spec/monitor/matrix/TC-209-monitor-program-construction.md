@@ -76,7 +76,12 @@ FR-487 activation/result schema.
    keys and body paths, but whose transitive owners are distinct FunctionIds.
    Inspect both retained expressions and functions to confirm the original source
    locations and separate operand associations. Validate a 20,000-level shared
-   inline arena on a 512 KiB native stack.
+   inline arena on a 512 KiB native stack. Repeat duplicate-key and member-owner
+   cases using independently held structurally equal deep producer keys, exercise
+   a cancellation after starting rank/index work, and verify cancellation and
+   temporary storage cleanup before retry. RT-local identity-free controls use
+   scalar rank fixtures to verify order, adjacent duplicates and cancellation
+   after the first successful comparison.
 4. Bind two signature-compatible entry roles to one retained function.
 
 ## Expected Results

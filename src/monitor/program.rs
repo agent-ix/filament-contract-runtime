@@ -2,11 +2,11 @@
 //! The single retained executable representation, independent of compiler storage.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use core::{alloc::Layout as AllocationLayout, fmt, sync::atomic::AtomicUsize};
+use core::{alloc::Layout as AllocationLayout, cmp::Ordering, fmt, sync::atomic::AtomicUsize};
 
 use filament_exact::{
-    Bounds, MemberId, Needed, NodeKey, OrderingOperator, PhysicalStop, Rational, Stop,
-    StorageBudget, StorageLease, Value, ValueArc, ValueType, VariantId,
+    Bounds, MemberId, Needed, NodeKey, NodeRankTable, OrderingOperator, PhysicalStop, Rational,
+    Stop, StorageBudget, StorageLease, Value, ValueArc, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{CheckedEquality, EnvironmentError, TypeEnvironment};
 use ix_trace_rs::implements;
@@ -441,11 +441,205 @@ pub(super) fn preparation_capacity(node: Option<&NodeKey>) -> ProgramRefusal {
     )
 }
 
+/// Use the kernel's leased structural order for admitted keys. A lookup never
+/// descends through a key again once its sharing address is indexed.
+#[implements("interface-002-AC-3", "FR-276-AC-13")]
+pub(super) fn preparation_rank(
+    table: &NodeRankTable<'_, NodeKey>,
+    key: &NodeKey,
+    bounds: &Bounds,
+) -> Result<usize, ProgramRefusal> {
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(key)))?;
+    table.rank_index(key).ok_or_else(|| ProgramRefusal {
+        code: ProgramRefusalCode::InvalidReference,
+        node: Some(key.clone()),
+        membership_failure: None,
+        storage_failure: None,
+    })
+}
+
+/// Compare flat occurrence paths or member names with cancellation between
+/// elements. Structural NodeKeys use the kernel's rank table instead.
+pub(super) fn preparation_order<T: Ord>(
+    left: &[T],
+    right: &[T],
+    bounds: &Bounds,
+    node: Option<&NodeKey>,
+) -> Result<Ordering, ProgramRefusal> {
+    for (left, right) in left.iter().zip(right) {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, node))?;
+        let ordering = left.cmp(right);
+        if !ordering.is_eq() {
+            return Ok(ordering);
+        }
+    }
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, node))?;
+    Ok(left.len().cmp(&right.len()))
+}
+
+/// Fallible, in-place heapsort over temporary admitted indexes. A stopped
+/// comparator exits immediately; the temporary index is never published.
+#[implements("interface-002-AC-3", "FR-276-AC-13")]
+pub(super) fn preparation_sort<T>(
+    values: &mut [T],
+    mut compare: impl FnMut(&T, &T) -> Result<Ordering, ProgramRefusal>,
+) -> Result<(), ProgramRefusal> {
+    fn sift<T>(
+        values: &mut [T],
+        start: usize,
+        end: usize,
+        compare: &mut impl FnMut(&T, &T) -> Result<Ordering, ProgramRefusal>,
+    ) -> Result<(), ProgramRefusal> {
+        let mut root = start;
+        while let Some(left) = root
+            .checked_mul(2)
+            .and_then(|index| index.checked_add(1))
+            .filter(|index| *index < end)
+        {
+            let right = left.checked_add(1).filter(|index| *index < end);
+            let mut child = left;
+            if let Some(right) = right {
+                if compare(
+                    values.get(left).ok_or_else(|| preparation_capacity(None))?,
+                    values
+                        .get(right)
+                        .ok_or_else(|| preparation_capacity(None))?,
+                )?
+                .is_lt()
+                {
+                    child = right;
+                }
+            }
+            if !compare(
+                values.get(root).ok_or_else(|| preparation_capacity(None))?,
+                values
+                    .get(child)
+                    .ok_or_else(|| preparation_capacity(None))?,
+            )?
+            .is_lt()
+            {
+                break;
+            }
+            values.swap(root, child);
+            root = child;
+        }
+        Ok(())
+    }
+    let count = values.len();
+    for root in (0..count.checked_div(2).unwrap_or(0)).rev() {
+        sift(values, root, count, &mut compare)?;
+    }
+    for end in (1..count).rev() {
+        values.swap(0, end);
+        sift(values, 0, end, &mut compare)?;
+    }
+    Ok(())
+}
+
+pub(super) fn preparation_search<T>(
+    values: &[T],
+    mut compare: impl FnMut(&T) -> Result<Ordering, ProgramRefusal>,
+) -> Result<Option<usize>, ProgramRefusal> {
+    let mut lower = 0_usize;
+    let mut upper = values.len();
+    while lower < upper {
+        let middle = lower.midpoint(upper);
+        let value = values
+            .get(middle)
+            .ok_or_else(|| preparation_capacity(None))?;
+        match compare(value)? {
+            Ordering::Less => {
+                lower = middle
+                    .checked_add(1)
+                    .ok_or_else(|| preparation_capacity(None))?
+            }
+            Ordering::Greater => upper = middle,
+            Ordering::Equal => return Ok(Some(middle)),
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::StorageClass;
+    use filament_exact::{Cancel, CancelCause, StorageClass, ValueLimits};
     use ix_trace_rs::trace;
+
+    #[trace("TC-209", "interface-002-AC-3", "FR-276-AC-13")]
+    #[test]
+    fn admitted_location_index_orders_duplicates_and_stops_during_sort() {
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            Cancel::new(),
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let compare = |left: &(usize, &[usize]), right: &(usize, &[usize])| {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+            let rank = left.0.cmp(&right.0);
+            if rank.is_eq() {
+                preparation_order(left.1, right.1, &bounds, None)
+            } else {
+                Ok(rank)
+            }
+        };
+        let fixture: [(usize, &[usize]); 5] =
+            [(2, &[1]), (0, &[2]), (2, &[0, 1]), (0, &[2]), (2, &[0])];
+        let mut lease = preparation_lease(&storage, None).unwrap();
+        let mut values = preparation_vec(fixture.len(), &mut lease, None).unwrap();
+        values.extend(fixture);
+        preparation_sort(&mut values, compare).unwrap();
+        assert_eq!(
+            values.as_slice(),
+            &[
+                (0, &[2][..]),
+                (0, &[2][..]),
+                (2, &[0][..]),
+                (2, &[0, 1][..]),
+                (2, &[1][..])
+            ]
+        );
+        assert!(
+            matches!(values.windows(2).next(), Some([left, right]) if compare(left, right).unwrap().is_eq())
+        );
+        values.clear();
+        values.extend(fixture);
+        let mut comparisons = 0_usize;
+        let refusal = preparation_sort(&mut values, |left, right| {
+            let order = compare(left, right)?;
+            comparisons = comparisons.checked_add(1).unwrap();
+            bounds.cancel().cancel(CancelCause::Requested);
+            Ok(order)
+        })
+        .unwrap_err();
+        assert_eq!(comparisons, 1);
+        assert_eq!(
+            refusal.membership_failure,
+            Some(EnvironmentError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            }))
+        );
+        drop(values);
+        drop(lease);
+        assert_eq!(storage.live(), 0);
+    }
 
     #[trace("TC-200", "FR-276-AC-13", "FR-276-AC-14")]
     #[test]

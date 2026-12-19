@@ -88,6 +88,13 @@ replace source admission or prove that generated bodies implement temporal meani
 Generic call/result conformance remains the shared value-admission boundary when the
 executor applies a function; this interface does not introduce a second type checker.
 
+Uniqueness and member-owner grouping use the kernel's bounded structural rank table
+over the original keys. Each index entry uses that table's rank, preserving structural
+identity equality for independently held equal keys. Flat occurrence path and member
+name comparisons poll the supplied cancellation handle during indexing, sorting,
+duplicate detection and lookup. The temporary rank tables and indexes release their
+storage on completion or refusal.
+
 The four entry roles are `init`, `on_event`, `on_watermark`, `on_gap` of QSpec FR-487
 at #595 (75508820b5003a342b2af8782dc400bdc9080403). They retain the actual source function keys. Compatible roles may resolve to
 one function; no distinct-function premise is invented. Expression arena addresses are

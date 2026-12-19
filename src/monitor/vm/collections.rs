@@ -54,7 +54,7 @@ impl Machine {
             .and_then(|n| n.checked_add(self.active_folds))
             .and_then(|n| n.checked_add(self.projections.len()))
             .and_then(|n| n.checked_add(self.computed.len()))
-            .ok_or_else(|| StepResourceStop::storage(count))?;
+            .ok_or_else(|| StepResourceStop::storage(count, Some(site.into())))?;
         resources.reserve(live, count, site)
     }
 
@@ -182,7 +182,7 @@ impl Machine {
             }
             count = count
                 .checked_add(inner.elements().len())
-                .ok_or_else(|| StepResourceStop::storage(usize::MAX))?;
+                .ok_or_else(|| StepResourceStop::storage(usize::MAX, Some(site.into())))?;
         }
         resources.check_occurrences(filament_exact::length_amount(count), site)?;
         let (mut values, lease) = self.value_storage(count, resources, site)?;

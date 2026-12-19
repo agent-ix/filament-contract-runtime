@@ -3,11 +3,15 @@
 
 use alloc::vec::Vec;
 use filament_exact::{
-    Bounds, CollectionKind, MemberOwner, Presence, Stop, StorageBudget, StorageLease, ValueType,
+    Bounds, CollectionKind, MemberOwner, NodeRankTable, Presence, Stop, StorageBudget,
+    StorageLease, ValueType,
 };
 use filament_semantic_value::declaration::CompositeShape;
 
-use super::program::{preparation_lease, preparation_vec};
+use super::program::{
+    preparation_capacity, preparation_lease, preparation_order, preparation_rank,
+    preparation_search, preparation_sort, preparation_vec,
+};
 use super::{
     ExpressionId, Operation, Program, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
 };
@@ -91,15 +95,44 @@ impl Construction {
                         let MemberOwner::Node(owner) = member.owner() else {
                             return Err(refusal(parts, index, Code::InvalidReference));
                         };
-                        if owner != key {
+                        ordered.push((owner, member.member(), *child));
+                    }
+                    let count = ordered
+                        .len()
+                        .checked_add(1)
+                        .ok_or_else(|| preparation_capacity(Some(&node.key)))?;
+                    let ranks = NodeRankTable::build_bounded(
+                        core::iter::once(key).chain(ordered.iter().map(|(owner, _, _)| *owner)),
+                        count,
+                        bounds,
+                        storage,
+                    )
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
+                    let expected_rank = preparation_rank(&ranks, key, bounds)?;
+                    for (owner, _, _) in &ordered {
+                        if preparation_rank(&ranks, owner, bounds)? != expected_rank {
                             return Err(refusal(parts, index, Code::InvalidReference));
                         }
-                        ordered.push((member.member(), *child));
                     }
-                    ordered.sort_unstable_by(|left, right| left.0.cmp(right.0));
+                    drop(ranks);
+                    preparation_sort(&mut ordered, |left, right| {
+                        preparation_order(
+                            left.1.as_bytes(),
+                            right.1.as_bytes(),
+                            bounds,
+                            Some(&node.key),
+                        )
+                    })?;
                     for pair in ordered.windows(2) {
                         if let [left, right] = pair {
-                            if left.0 == right.0 {
+                            if preparation_order(
+                                left.1.as_bytes(),
+                                right.1.as_bytes(),
+                                bounds,
+                                Some(&node.key),
+                            )?
+                            .is_eq()
+                            {
                                 return Err(refusal(parts, index, Code::InvalidReference));
                             }
                         }
@@ -112,10 +145,16 @@ impl Construction {
                         if field.presence() != Presence::Required {
                             return Err(refusal(parts, index, Code::TypeMismatch));
                         }
-                        let position = ordered
-                            .binary_search_by(|entry| entry.0.cmp(field.name()))
-                            .map_err(|_| refusal(parts, index, Code::InvalidReference))?;
-                        let (_, child) = ordered
+                        let position = preparation_search(&ordered, |entry| {
+                            preparation_order(
+                                entry.1.as_bytes(),
+                                field.name().as_bytes(),
+                                bounds,
+                                Some(&node.key),
+                            )
+                        })?
+                        .ok_or_else(|| refusal(parts, index, Code::InvalidReference))?;
+                        let (_, _, child) = ordered
                             .get(position)
                             .ok_or_else(|| refusal(parts, index, Code::InvalidReference))?;
                         operands.push(*child);
