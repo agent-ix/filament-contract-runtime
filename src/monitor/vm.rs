@@ -16,7 +16,7 @@ use filament_exact::{
     StorageBudget, StorageClass, StorageLease, UnionValue, Value, ValueArc, ValueType,
 };
 use filament_semantic_value::{
-    declaration::CompositeShape,
+    declaration::{CompositeShape, TypeEnvironment},
     supplied_membership::{
         InvalidMembershipCause, MembershipLocus, MembershipPart, MembershipPathArena,
         PathArenaCapacity, SuppliedAdmissionError, SuppliedMembershipBudget,
@@ -259,6 +259,7 @@ struct Checks {
 }
 
 impl Checks {
+    #[implements("interface-003-AC-3")]
     fn new(
         program: &Program,
         bounds: &Bounds,
@@ -267,8 +268,14 @@ impl Checks {
     ) -> Result<Self, Failure> {
         let mut expressions = reserved_vec(program.parts.expressions.len(), lease)?;
         for (index, expression) in program.parts.expressions.iter().enumerate() {
-            bounds.poll()?;
             let site = Site::Expression(ExpressionId(index));
+            bounds.poll().map_err(|stop| scalar_stop(site, stop))?;
+            let same = |left: &ValueType, right: &ValueType| {
+                program
+                    .types()
+                    .same_type(left, right, bounds)
+                    .map_err(|stop| scalar_stop(site, stop))
+            };
             let mut edges = Vec::new();
             match &expression.operation {
                 Operation::Literal(_)
@@ -306,9 +313,10 @@ impl Checks {
                             position,
                             bounds,
                             storage,
-                        )?
+                        )
+                        .map_err(|stop| scalar_stop(site, stop))?
                         .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(program.types().same_type(&child.value_type, expected));
+                        edges.push(same(&child.value_type, expected)?);
                     }
                 }
                 Operation::Local(binding) => {
@@ -320,11 +328,7 @@ impl Checks {
                         .value_type(&program.parts)
                         .ok_or_else(|| broken(site, Broken::Address))?;
                     edges = reserved_vec(1, lease)?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(value_type, &expression.value_type),
-                    );
+                    edges.push(same(value_type, &expression.value_type)?);
                 }
                 Operation::SequenceMap { body, .. } => {
                     let value = program
@@ -334,11 +338,7 @@ impl Checks {
                         return Err(broken(site, Broken::Address));
                     };
                     edges = reserved_vec(1, lease)?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&value.value_type, result.element()),
-                    );
+                    edges.push(same(&value.value_type, result.element())?);
                 }
                 Operation::SequenceFold { initial, body, .. } => {
                     edges = reserved_vec(2, lease)?;
@@ -346,11 +346,7 @@ impl Checks {
                         let value = program
                             .expression(*child)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(
-                            program
-                                .types()
-                                .same_type(&value.value_type, &expression.value_type),
-                        );
+                        edges.push(same(&value.value_type, &expression.value_type)?);
                     }
                 }
                 Operation::Let { body, .. } => {
@@ -358,11 +354,7 @@ impl Checks {
                         .expression(*body)
                         .ok_or_else(|| broken(site, Broken::Address))?;
                     edges = reserved_vec(1, lease)?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&value.value_type, &expression.value_type),
-                    );
+                    edges.push(same(&value.value_type, &expression.value_type)?);
                 }
                 Operation::If {
                     when_true,
@@ -374,11 +366,7 @@ impl Checks {
                         let child = program
                             .expression(*child)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(
-                            program
-                                .types()
-                                .same_type(&child.value_type, &expression.value_type),
-                        );
+                        edges.push(same(&child.value_type, &expression.value_type)?);
                     }
                 }
                 Operation::Call {
@@ -400,27 +388,25 @@ impl Checks {
                         let argument = program
                             .expression(*argument)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(program.types().same_type(&argument.value_type, expected));
+                        edges.push(same(&argument.value_type, expected)?);
                     }
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&function.result, &expression.value_type),
-                    );
+                    edges.push(same(&function.result, &expression.value_type)?);
                 }
             }
             expressions.push(edges);
         }
         let mut returns = reserved_vec(program.parts.functions.len(), lease)?;
         for (index, function) in program.parts.functions.iter().enumerate() {
-            bounds.poll()?;
+            let site = Site::Function(FunctionId(index));
+            bounds.poll().map_err(|stop| scalar_stop(site, stop))?;
             let body = program
                 .expression(function.body)
                 .ok_or_else(|| broken(Site::Function(FunctionId(index)), Broken::Address))?;
             returns.push(
                 program
                     .types()
-                    .same_type(&body.value_type, &function.result),
+                    .same_type(&body.value_type, &function.result, bounds)
+                    .map_err(|stop| scalar_stop(site, stop))?,
             );
         }
         Ok(Self {
@@ -1433,7 +1419,7 @@ impl Machine {
         let node = program
             .expression(expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
-        let (value, declared_position, member) = match &node.operation {
+        let (receiver_expression, declared_position, member) = match &node.operation {
             Operation::TupleElement { value, position } => (*value, *position, None),
             Operation::RecordField { value, member } => (
                 *value,
@@ -1461,7 +1447,7 @@ impl Machine {
             return Err(broken(site, Broken::Projection));
         };
         let receiver = program
-            .expression(value)
+            .expression(receiver_expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
         let ValueType::Composite(expected) = &receiver.value_type else {
             return Err(broken(site, Broken::Projection));
@@ -1517,7 +1503,7 @@ impl Machine {
             return Err(broken(site, Broken::Projection));
         }
         let trusted = exact
-            || native_type_fact(program, actual, &node.value_type, resources)
+            || native_type_fact(program.types(), actual, &node.value_type, resources)
                 .map_err(|stop| scalar_stop(site, stop))?;
         let owner = ValueArc::clone(owner);
         self.slot(resources, site)?;
@@ -1948,24 +1934,22 @@ impl Machine {
 }
 
 // Only shared native facts discharge a nominal edge; other cases use bounded admission.
+#[implements("interface-003-AC-3")]
 fn native_type_fact(
-    program: &Program,
+    types: &TypeEnvironment,
     actual: &ValueType,
     expected: &ValueType,
     resources: &Resources,
 ) -> Result<bool, Stop> {
-    resources.bounds.poll()?;
-    if program.types().same_type(actual, expected) {
+    if types.same_type(actual, expected, &resources.bounds)? {
         return Ok(true);
     }
     match (actual, expected) {
-        (ValueType::Composite(actual), ValueType::Composite(expected)) => program
-            .types()
-            .composite_conforms(actual, expected, &resources.bounds, &resources.storage),
+        (ValueType::Composite(actual), ValueType::Composite(expected)) => {
+            types.composite_conforms(actual, expected, &resources.bounds, &resources.storage)
+        }
         (ValueType::Reference(actual), ValueType::Reference(expected)) => {
-            program
-                .types()
-                .conforms(actual, expected, &resources.bounds, &resources.storage)
+            types.conforms(actual, expected, &resources.bounds, &resources.storage)
         }
         _ => Ok(false),
     }
@@ -2041,6 +2025,7 @@ fn admit_value(
         .checked_add(work.spent())
         .ok_or_else(|| broken(site, Broken::ValueStack))?;
     let Err(failure) = result else {
+        drop(arena);
         value
             .checked_retained_bytes(&resources.bounds, &resources.storage)
             .map_err(|stop| scalar_stop(site, stop))?;
@@ -2168,6 +2153,28 @@ mod tests {
 
     #[trace("interface-003-AC-3")]
     #[test]
+    fn returned_membership_diagnostic_retains_its_arena_lease() {
+        // The first failed prefix after Option payload scheduling retains a
+        // native path node. Its exact event count belongs to FSV.
+        for work in 0..8 {
+            let mut resources = resources();
+            resources.limits.work = work;
+            if let Err(Failure::MembershipStop { native, .. }) = check(&mut resources) {
+                let bytes = native.arena.retained_bytes();
+                if bytes > 0 {
+                    assert_eq!(resources.storage.live(), bytes);
+                    drop(native);
+                    assert_eq!(resources.storage.live(), 0);
+                    assert!(resources.storage.reserve(bytes).is_ok());
+                    return;
+                }
+            }
+        }
+        panic!("expected a stopped Option admission with a retained path node");
+    }
+
+    #[trace("interface-003-AC-3")]
+    #[test]
     fn live_builder_elements_are_reclaimed_on_drop() {
         let mut resources = resources();
         resources.limits.scratch_elements = 2;
@@ -2236,6 +2243,43 @@ mod tests {
         }
         let mut retry = self::resources();
         assert!(check(&mut retry).is_ok());
+    }
+
+    #[trace("interface-003-AC-3")]
+    #[test]
+    fn native_type_fact_propagates_shared_handle_after_dispatch() {
+        let fixture_bounds = Bounds::new(budget().scalar, Cancel::new());
+        let fixture_storage = StorageBudget::new(StorageClass::Workspace, 100_000);
+        let types = TypeEnvironment::bounded(
+            core::iter::empty::<CompositeDeclaration>(),
+            core::iter::empty::<ObjectTypeDeclaration>(),
+            TypeEnvironmentLimits::default(),
+            &fixture_bounds,
+            &fixture_storage,
+        )
+        .unwrap();
+        let nested =
+            || ValueType::option(ValueType::Boolean, &fixture_bounds, &fixture_storage).unwrap();
+        let left = nested();
+        let right = nested();
+        let mut resources = resources();
+        let site = Site::Expression(ExpressionId(9));
+        assert_eq!(
+            native_type_fact(&types, &left, &right, &resources),
+            Ok(true)
+        );
+        assert_eq!(
+            native_type_fact(&types, &left, &ValueType::Boolean, &resources),
+            Ok(false)
+        );
+        assert!(resources.visit(site).is_ok());
+        resources.bounds.cancel().cancel(CancelCause::Deadline);
+        let failure = native_type_fact(&types, &left, &right, &resources)
+            .map_err(|stop| scalar_stop(site, stop));
+        assert!(
+            matches!(failure, Err(Failure::Scalar { site: Site::Expression(ExpressionId(9)), stop }) if *stop == (Stop::Cancelled { cause: CancelCause::Deadline }))
+        );
+        assert_eq!(resources.storage.live(), 0);
     }
 
     #[trace("interface-003-AC-3", "interface-008-AC-2")]

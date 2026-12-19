@@ -8,7 +8,7 @@ use filament_exact::{
     Bounds, Cancel, CancelCause, CheckedInvariantCause, LimitKind, Needed, Outcome, PhysicalStop,
     Refusal, SemanticStop, Stop, Undefined, ValueLimits,
 };
-use filament_semantic_value::unit::UnitGraph;
+use filament_semantic_value::{semantic_node::IDENTITY_LIMITS, unit::UnitGraph};
 use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
@@ -99,7 +99,7 @@ fn bounded_quantity_refusal_keeps_owner_payload_when_forwarded() {
     let compound = graph.compound_unit(&[], &limits, &owner).unwrap();
     let unit = || {
         compound
-            .id(Default::default(), &limits, &owner)
+            .id(IDENTITY_LIMITS, &limits, &owner)
             .unwrap()
             .unwrap()
     };

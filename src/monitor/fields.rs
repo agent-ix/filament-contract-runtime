@@ -139,7 +139,10 @@ impl Fields {
                     .get(*index)
                     .ok_or_else(|| refusal(parts, *index, Code::InvalidReference))?;
                 if field.presence() != Presence::Required
-                    || !parts.types.same_type(field.value_type(), &node.value_type)
+                    || !parts
+                        .types
+                        .same_type(field.value_type(), &node.value_type, bounds)
+                        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?
                 {
                     return Err(refusal(parts, *index, Code::TypeMismatch));
                 }

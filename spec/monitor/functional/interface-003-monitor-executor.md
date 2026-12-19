@@ -72,7 +72,9 @@ Failure returns no usable partial monitor. Allocation or budget exhaustion uses 
 resource channel. Cancellation uses the independent cancelled channel and retains the observed
 cause. A broken evaluated program uses the terminal invariant channel and original typed cause/site.
 Native membership failures retain the original SuppliedAdmissionError and resolvable arena in
-`admission`; its typed stop retains the actual limit, physical or cancellation cause. Before an
+`admission`; the arena's native storage lease remains live until the diagnostic drops. A
+successful admission releases its temporary arena before further value measurement. Its typed
+stop retains the actual limit, physical or cancellation cause. Before an
 arena exists, `path_capacity` retains the native path capacity request. No arbitrary allocator-OOM
 recovery is promised.
 
@@ -106,9 +108,11 @@ cancellation stops leave input, baseline and State unchanged and allow retry wit
 context. Semantic and invariant failures retain their terminal behavior.
 
 Immutable already-admitted literals and arguments retain their type facts. Shared
-`same_type` equality for each relevant expression edge is cached once at build, so
+`same_type` equality for each relevant expression edge is cached once at build using the
+actual invocation `&Bounds`, so
 identical-type helper calls do not repeatedly walk the entire State. A nonidentical
-edge invokes shared bounded value admission; no second subtyping checker is defined.
+edge invokes shared bounded value admission. Selected type facts and union member lookups
+also consume the invocation's `&Bounds` and preserve any native Stop at the selected site.
 The equality caches contain only booleans over retained edges and are not another
 executable representation. Preparing them is linear in the supplied relevant nodes
 and edges, apart from the shared type comparisons themselves. No per-step package

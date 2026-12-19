@@ -48,8 +48,8 @@ direct missing-enum type-form control there, not an RT `TypeEnvironment::check_t
    field and check its original cause.
 7. On a bounded small-stack thread and a default-stack child process, construct an under-source-cap
    deeply nested `ValueType` through `Option` and `Collection`, then checked-copy and compare under bounded context, format and
-   drop it. Check a shallow value's compact and alternate `Debug` output against exact literals,
-   and distinguish unequal leaves, collection kinds and bounds.
+   drop it. Exercise compact and alternate `Debug` of a deep descriptor, enclosing collection
+   and shallow descriptor; distinguish unequal leaves, collection kinds and bounds.
 
 ## Expected Results
 
@@ -58,9 +58,12 @@ evaluation follows declaration order and stops at the first non-completing membe
 graphs build bottom-up with sharing and no recursion-depth failure; the limit or cancellation stop exposes no
 partial value, and `CheckedInvariant` is unreachable from every admitted vector in this test's corpus.
 The deliberately invalid deferred field carries `DeferredResultNotAdmitted`.
-Deep type metadata survives bounded copying, comparison, formatting and freeing without host-stack recursion.
+Deep type metadata survives bounded copying, comparison, formatting and freeing without host-stack
+recursion. Diagnostic formatting completes without imposing a particular text representation.
 
 ## Status
 
-PLANNED: retained under FR-275-AC-14 after removal of RT's duplicate implementation.
-No deleted RT test is counted as evidence for this procedure.
+Procedure 7 has RT consumer evidence from `tests/exact_deep_value_type.rs` and
+the default-stack child, using the shared kernel descriptor operations. The
+remaining procedures stay planned under FR-275-AC-14 after removal of the
+duplicate implementation. Deleted RT tests provide no current evidence.

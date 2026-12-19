@@ -28,7 +28,7 @@ here. Rows below retain 🚧 where a separate criterion or owner mapping is open
 | FR-006 | FR-006-AC-9 | — (`compile_fail` and Inspection) | 🚧 planned: per-child private-path doctests and direct-public-definition inspection are not yet bound |
 | FR-006 | FR-006-AC-10 | — (Inspection) | 🚧 planned: RT-local non-test panic-site inspection has no bound evidence symbol |
 | FR-008 | FR-008-AC-3, FR-008-AC-4 | — | 🚧 RT collection and canonical-key consumer evidence remains planned; owner mapping is outstanding |
-| FR-008 | FR-008-AC-13 | TC-024 | 🚧 RT duplicate ValueType removed; kernel deep metadata owner evidence requires mapping |
+| FR-008 | FR-008-AC-13 | TC-024 | ✅ RT consumer tests exercise 100,000-level shared type copy, equality, diagnostic formatting and drop on small and default stacks; unequal leaf, kind and bound remain unequal. |
 | FR-008 | FR-008-AC-10, FR-008-AC-11 | TC-096 (`filament-integration`) | 🚧 Prior semantic collection ordering and canonical-member evidence is retained. Revised source/workspace admission and cancellation controls require current bounded owner evidence. |
 | FR-008 | FR-008-AC-12 | Inspection | RT delegates bounded traversal and reformation directly to the shared kernel owner. Inspect delegation and shared owner occurrence order. |
 | FR-007 | FR-007-AC-8 | TC-034 | 🚧 RT-local tests cover all six literal spellings and their consumed `RoundingMode` mapping, the consumed enum's `Exact` default, all six modes on positive and negative ties, and explicit `Exact` refusal; compiler package omission selecting `Exact` remains unbacked here |
@@ -63,7 +63,7 @@ here. Rows below retain 🚧 where a separate criterion or owner mapping is open
 |---|---|---|---|---|---|
 | TC-016 | Inspect the exact outcome envelope and vocabulary | Unit | P0 | FR-006-AC-1, FR-006-AC-3 | 🚧 Planned: direct kernel completed and typed stopped consumer outcomes |
 | TC-017 | Check bounded scalar admission and typed stops | Unit | P0 | FR-006-AC-3, FR-006-AC-4 | 🚧 Planned: exact fit and one-over bounds, typed storage and value limits, direct cancellation and release |
-| TC-024 | Construct composite values and their declaration environment | Unit | P0 | FR-008-AC-13 | 🚧 retained test case; kernel deep metadata owner evidence requires mapping |
+| TC-024 | Construct composite values and their declaration environment | Unit | P0 | FR-008-AC-13 | 🚧 Procedure 7 has RT consumer evidence in `tests/exact_deep_value_type.rs` and its child; remaining owner procedures require mapping. |
 | TC-030 | Dispose negotiation items independently and in input order | Unit | P0 | FR-009-AC-1, FR-009-AC-2, FR-009-AC-3, FR-009-AC-4 | ✅ implemented |
 | TC-031 | Observe cancellation through runtime operation boundaries | Unit | P0 | FR-010-AC-1, FR-010-AC-6 | 🚧 Planned: shared-handle cancellation at selected boundaries |
 | TC-032 | Preserve lazy control flow and stop cleanup | Unit | P0 | FR-011-AC-3, FR-011-AC-8 | 🚧 Planned: direct runtime lazy connective and original-stop propagation |

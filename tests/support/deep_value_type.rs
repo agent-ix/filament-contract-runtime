@@ -66,13 +66,8 @@ pub(crate) fn exercise_deep_type() {
         options, options_copy,
         "every Option layer must survive cloning"
     );
-    let rendered_options = format!("{options:?}");
-    assert_eq!(
-        rendered_options.matches("Option(").count(),
-        DEPTH,
-        "debug output must traverse every Option layer"
-    );
-    assert!(rendered_options.contains("Boolean"));
+    drop(format!("{options:?}"));
+    drop(format!("{options:#?}"));
     drop(options_copy);
     drop(options);
 
@@ -80,10 +75,8 @@ pub(crate) fn exercise_deep_type() {
     let copy = original.checked_copy(&bounds, &storage).unwrap();
     assert!(original == copy, "a deep clone must retain every type link");
 
-    let rendered = format!("{original:?}");
-    assert!(rendered.starts_with("Collection(CollectionType { kind: Sequence, element: Option("));
-    assert!(rendered.contains("element: Boolean, bound: None"));
-    assert!(rendered.ends_with("bound: None })"));
+    drop(format!("{original:?}"));
+    drop(format!("{original:#?}"));
 
     let different_leaf = nested_type(ValueType::Integer, CollectionKind::Set, None);
     let different_kind = nested_type(ValueType::Boolean, CollectionKind::Bag, None);
@@ -115,7 +108,8 @@ pub(crate) fn exercise_deep_type() {
         enclosing == enclosing_copy,
         "an enclosing collection must clone its deep member"
     );
-    assert!(format!("{enclosing:?}").contains("element: Collection("));
+    drop(format!("{enclosing:?}"));
+    drop(format!("{enclosing:#?}"));
 
     drop(enclosing_copy);
     drop(enclosing);

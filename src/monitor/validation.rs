@@ -34,6 +34,19 @@ fn type_refusal(error: TypeCheckError, node: Option<&NodeKey>) -> ProgramRefusal
     }
 }
 
+fn same_type(
+    parts: &ProgramParts,
+    left: &ValueType,
+    right: &ValueType,
+    bounds: &Bounds,
+    site: &NodeKey,
+) -> Result<bool, ProgramRefusal> {
+    parts
+        .types
+        .same_type(left, right, bounds)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(site)))
+}
+
 pub(super) fn validate(
     parts: &ProgramParts,
     bounds: &Bounds,
@@ -110,7 +123,7 @@ pub(super) fn validate(
                     .parameters
                     .get(*position)
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -164,7 +177,7 @@ pub(super) fn validate(
                 let expected = positions
                     .get(*position)
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -235,16 +248,19 @@ pub(super) fn validate(
                 let expected = if matches!(value.operation, Operation::SequenceMap { .. }) {
                     &scoped.value_type
                 } else {
-                    if !parts
-                        .types
-                        .same_type(&scoped.value_type, &ValueType::Boolean)
-                    {
+                    if !same_type(
+                        parts,
+                        &scoped.value_type,
+                        &ValueType::Boolean,
+                        bounds,
+                        &value.key,
+                    )? {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
                     source_type.element()
                 };
                 if result.kind() != CollectionKind::Sequence
-                    || !parts.types.same_type(result.element(), expected)
+                    || !same_type(parts, result.element(), expected, bounds, &value.key)?
                 {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
@@ -252,10 +268,13 @@ pub(super) fn validate(
             Operation::Equality { left, right, .. } => {
                 expression(parts, *left, &value.key)?;
                 expression(parts, *right, &value.key)?;
-                if !parts
-                    .types
-                    .same_type(&value.value_type, &ValueType::Boolean)
-                {
+                if !same_type(
+                    parts,
+                    &value.value_type,
+                    &ValueType::Boolean,
+                    bounds,
+                    &value.key,
+                )? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -282,7 +301,8 @@ pub(super) fn validate(
                 };
                 let (_, member) = parts
                     .types
-                    .union_member(key.clone(), variant.clone())
+                    .union_member(key, variant, bounds)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .filter(|(_, member)| member.member().is_some())
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
                 let expected = if let Operation::UnionPayload { position, .. } = value.operation {
@@ -293,7 +313,7 @@ pub(super) fn validate(
                 } else {
                     &ValueType::Boolean
                 };
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -307,10 +327,13 @@ pub(super) fn validate(
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
                 if matches!(value.operation, Operation::SequenceSize { .. }) {
-                    if !parts
-                        .types
-                        .same_type(&value.value_type, &ValueType::Integer)
-                    {
+                    if !same_type(
+                        parts,
+                        &value.value_type,
+                        &ValueType::Integer,
+                        bounds,
+                        &value.key,
+                    )? {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
                 } else {
@@ -321,7 +344,7 @@ pub(super) fn validate(
                     };
                     if inner.kind() != CollectionKind::Sequence
                         || result.kind() != CollectionKind::Sequence
-                        || !parts.types.same_type(inner.element(), result.element())
+                        || !same_type(parts, inner.element(), result.element(), bounds, &value.key)?
                     {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
@@ -341,16 +364,16 @@ pub(super) fn validate(
             | Operation::IntegerSubtract { left, right }
             | Operation::IntegerMultiply { left, right }
             | Operation::IntegerOrder { left, right, .. } => {
-                integer_operands(parts, value, &[*left, *right])?;
+                integer_operands(parts, value, &[*left, *right], bounds)?;
             }
             Operation::IntegerNegate { value: child } => {
-                integer_operands(parts, value, &[*child])?;
+                integer_operands(parts, value, &[*child], bounds)?;
             }
             Operation::BooleanNot { value: child } => {
-                boolean_operands(parts, value, &[*child])?;
+                boolean_operands(parts, value, &[*child], bounds)?;
             }
             Operation::BooleanAnd { left, right } | Operation::BooleanOr { left, right } => {
-                boolean_operands(parts, value, &[*left, *right])?;
+                boolean_operands(parts, value, &[*left, *right], bounds)?;
             }
             Operation::If {
                 condition,
@@ -358,10 +381,13 @@ pub(super) fn validate(
                 when_false,
             } => {
                 let condition = expression(parts, *condition, &value.key)?;
-                if !parts
-                    .types
-                    .same_type(&condition.value_type, &ValueType::Boolean)
-                {
+                if !same_type(
+                    parts,
+                    &condition.value_type,
+                    &ValueType::Boolean,
+                    bounds,
+                    &value.key,
+                )? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
                 expression(parts, *when_true, &value.key)?;
@@ -439,10 +465,17 @@ fn integer_operands(
     parts: &ProgramParts,
     node: &Expression,
     children: &[ExpressionId],
+    bounds: &Bounds,
 ) -> Result<(), ProgramRefusal> {
     let order = matches!(node.operation, Operation::IntegerOrder { .. });
     if if order {
-        !parts.types.same_type(&node.value_type, &ValueType::Boolean)
+        !same_type(
+            parts,
+            &node.value_type,
+            &ValueType::Boolean,
+            bounds,
+            &node.key,
+        )?
     } else {
         !matches!(node.value_type, ValueType::Integer | ValueType::Int(_))
     } {
@@ -461,16 +494,26 @@ fn boolean_operands(
     parts: &ProgramParts,
     node: &Expression,
     arguments: &[ExpressionId],
+    bounds: &Bounds,
 ) -> Result<(), ProgramRefusal> {
-    if !parts.types.same_type(&ValueType::Boolean, &node.value_type) {
+    if !same_type(
+        parts,
+        &ValueType::Boolean,
+        &node.value_type,
+        bounds,
+        &node.key,
+    )? {
         return Err(refusal(Code::TypeMismatch, Some(&node.key)));
     }
     for id in arguments {
         let argument = expression(parts, *id, &node.key)?;
-        if !parts
-            .types
-            .same_type(&ValueType::Boolean, &argument.value_type)
-        {
+        if !same_type(
+            parts,
+            &ValueType::Boolean,
+            &argument.value_type,
+            bounds,
+            &node.key,
+        )? {
             return Err(refusal(Code::TypeMismatch, Some(&node.key)));
         }
     }
@@ -594,13 +637,19 @@ fn validate_layout(
     let [state_position, results_position] = positions.as_slice() else {
         return Err(invalid());
     };
-    if !parts
-        .types
-        .same_type(state_position, &layout.state.value_type)
-        || !parts
-            .types
-            .same_type(results_position, &layout.results.value_type)
-    {
+    if !same_type(
+        parts,
+        state_position,
+        &layout.state.value_type,
+        bounds,
+        &layout.step_result.key,
+    )? || !same_type(
+        parts,
+        results_position,
+        &layout.results.value_type,
+        bounds,
+        &layout.step_result.key,
+    )? {
         return Err(invalid());
     }
     let state = &layout.state.value_type;
@@ -623,14 +672,21 @@ fn validate_layout(
     ];
     for (entry, parameters, expected_result) in signatures {
         let function = parts.functions.get(entry.0).ok_or_else(invalid)?;
-        if function.parameters.len() != parameters.len()
-            || !function
-                .parameters
-                .iter()
-                .zip(parameters)
-                .all(|(actual, expected)| parts.types.same_type(actual, expected))
-            || !parts.types.same_type(&function.result, expected_result)
-        {
+        if function.parameters.len() != parameters.len() {
+            return Err(refusal(Code::TypeMismatch, Some(&function.key)));
+        }
+        for (actual, expected) in function.parameters.iter().zip(parameters) {
+            if !same_type(parts, actual, expected, bounds, &function.key)? {
+                return Err(refusal(Code::TypeMismatch, Some(&function.key)));
+            }
+        }
+        if !same_type(
+            parts,
+            &function.result,
+            expected_result,
+            bounds,
+            &function.key,
+        )? {
             return Err(refusal(Code::TypeMismatch, Some(&function.key)));
         }
     }
@@ -663,13 +719,19 @@ fn validate_state(
         || activations.name() != "activations"
         || event_position.name() != "event_position"
         || buffers.len() != parts.layout.buffers.len()
-        || [now, history_start, event_position].iter().any(|field| {
-            !parts
-                .types
-                .same_type(field.value_type(), &ValueType::Integer)
-        })
     {
         return Err(invalid());
+    }
+    for field in [now, history_start, event_position] {
+        if !same_type(
+            parts,
+            field.value_type(),
+            &ValueType::Integer,
+            bounds,
+            &state.key,
+        )? {
+            return Err(invalid());
+        }
     }
     for (index, field) in buffers.iter().enumerate() {
         let Some(suffix) = field.name().strip_prefix("buffer_") else {

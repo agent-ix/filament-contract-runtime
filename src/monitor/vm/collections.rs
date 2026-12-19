@@ -2,8 +2,9 @@
 //! Native canonical payload formation and sequence-only occurrence traversal.
 
 use super::{
-    broken, resolve, Broken, ExpressionId, Failure, Frame, Integer, Machine, Operation, Outcome,
-    Program, Resources, Scope, ScratchLease, Site, StepResourceStop, UnionValue, Value, ValueType,
+    broken, resolve, scalar_stop, Broken, ExpressionId, Failure, Frame, Integer, Machine,
+    Operation, Outcome, Program, Resources, Scope, ScratchLease, Site, StepResourceStop,
+    UnionValue, Value, ValueType,
 };
 use alloc::vec::Vec;
 use filament_exact::{CollectionKind, LimitKind, Needed, Stop};
@@ -101,7 +102,8 @@ impl Machine {
             (Operation::Union { variant, .. }, ValueType::Composite(key)) => {
                 let binding = program
                     .types()
-                    .union_member(key.clone(), variant.clone())
+                    .union_member(key, variant, &resources.bounds)
+                    .map_err(|stop| scalar_stop(site, stop))?
                     .and_then(|(_, member)| member.member())
                     .ok_or_else(|| broken(site, Broken::Projection))?;
                 UnionValue::construct_admitted(

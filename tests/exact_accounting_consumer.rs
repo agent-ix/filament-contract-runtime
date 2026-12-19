@@ -108,7 +108,7 @@ fn workspace_limit_and_cancel_are_distinct_from_value_limit_and_leases_release()
     assert_eq!(owner.live(), 8);
     drop(lease);
     assert_eq!(owner.live(), 0);
-    let context = Bounds::new(LIMITS, Cancel::new());
+    let context = bounded::bounds();
     context.cancel().cancel(CancelCause::Deadline);
     assert_eq!(
         evaluate_integer_arithmetic(

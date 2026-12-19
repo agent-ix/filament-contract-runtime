@@ -70,7 +70,8 @@ impl Construction {
                 (Operation::Union { variant, positions }, CompositeShape::Union(_)) => {
                     let (_, member) = parts
                         .types
-                        .union_member(key.clone(), variant.clone())
+                        .union_member(key, variant, bounds)
+                        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?
                         .filter(|(_, member)| member.member().is_some())
                         .ok_or_else(|| refusal(parts, index, Code::InvalidReference))?;
                     if positions.len() != member.positions().len() {
@@ -208,7 +209,7 @@ pub(super) fn expected<'a>(
     if let Operation::Union { variant, .. } = &node.operation {
         return Ok(program
             .types()
-            .union_member(key.clone(), variant.clone())
+            .union_member(key, variant, bounds)?
             .and_then(|(_, member)| member.positions().get(position)));
     }
     let Some(declaration) = program.types().composite(key, bounds, storage)? else {

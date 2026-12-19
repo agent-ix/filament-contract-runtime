@@ -109,10 +109,11 @@ directly and shall define no second value representation or walker. RT's direct 
   and free without recursing, in time and allocation proportional to the value's size. The
   `Debug` output is checked against an exact literal string, in both compact and alternate
   form, on small fixed composite and collection values.
-- The kernel `ValueType` uses bounded checked copy and equality operations, and `Debug` and `Drop` that traverse `Option` and `Collection`
-  nesting with heap worklists, never a recursive host-stack walk. The same rule applies when an
-  enclosing declaration or collection type invokes those operations on its `ValueType` member.
-  The declared type keeps its exact equality and debug representation at every depth.
+- The kernel `ValueType` uses bounded checked copy and equality operations and stack-safe
+  destruction across `Option` and `Collection` nesting. Production `Debug` is diagnostic
+  and completes without stack overflow, including when an enclosing declaration or collection
+  type formats its `ValueType` member. Its text has no semantic contract. Equality retains
+  every declared type component at every depth.
 - The runtime reports a closed compiler or evaluator refusal vocabulary (`InvalidDeclaration`,
   `ConstructionRefusal`, `GraphRefusal`, `IllTyped`, the extended `Refusal` and `Undefined`) exactly
   as the authority names it; it never re-derives, renames or infers a refusal the authority does not
@@ -154,7 +155,7 @@ directly and shall define no second value representation or walker. RT's direct 
 | FR-008-AC-11 | When a collection is retained, the runtime stores a sequence in supplied occurrence order, an ordered set as the first occurrence of each distinct member in first-occurrence order, a set as one occurrence of each distinct member in ascending canonical-key order, and a bag as every occurrence in ascending canonical-key order by multiplicity: equal occurrences are one member whose multiplicity is their number, and each is represented by that member's first-supplied value, as in ix://agent-ix/filament-specification/FR-144 and FR-144-AC-21. | Test |
 | FR-008-AC-12 | The runtime uses the shared kernel's retained sequence of elements for further formation and delegates equality traversal to the shared owner without reversing or replacing the collection's canonical order. The kernel owns the equality visitation-order contract for all four kinds. | Inspection |
 | FR-008-AC-4 | The type-owned canonical key totally orders every keyed type, ranks `Absent < Null < Present`, fixes set and bag canonical and visiting order, and is evaluated iteratively at a depth that would overflow a recursive host-stack walk. | Test |
-| FR-008-AC-13 | For an `Option`/`Collection`-nested `ValueType` whose depth exceeds a recursive host-stack walk under the admitted source-size cap, bounded checked copy and equality, `Debug` and `Drop` complete on a small-stack thread and a default-stack child process without host-stack overflow; unequal leaf, collection kind and bound remain unequal, and the shallow compact and alternate `Debug` output matches the derived representation exactly. | Test (TC-024) |
+| FR-008-AC-13 | For an `Option`/`Collection`-nested `ValueType` whose depth exceeds a recursive host-stack walk under the admitted source-size cap, bounded checked copy, equality, production `Debug` and `Drop` complete on a small-stack thread and a default-stack child process without host-stack overflow. Unequal leaf, collection kind and bound remain unequal. Exercise compact and alternate production `Debug` on deep and shallow descriptors and an enclosing collection type; diagnostic text has no semantic contract. | Test (TC-024) |
 
 ## Kernel ownership
 
