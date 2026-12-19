@@ -213,7 +213,7 @@ fn bytes_and_unavailable_sequence_positions_are_admitted() {
     assert!(plan_call(
         &package,
         "bytes",
-        &[Value::Bytes(vec![1, 2, 3])],
+        &[Value::Bytes(vec![1, 2, 3].into())],
         &objects,
         &limits,
         &owner
