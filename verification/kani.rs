@@ -8,7 +8,10 @@ use crate::{
     FailureKind, Observation, RequirementId, RevisionId, Verdict, VerdictContext, VerdictKind,
 };
 #[cfg(feature = "exact")]
-use filament_exact::{compare_ieee, IeeeComparison, IeeeValue, Meter, Outcome, ScalarLimits};
+use filament_exact::{
+    compare_ieee, Bounds, Cancel, IeeeComparison, IeeeValue, Outcome, StorageBudget, StorageClass,
+    ValueLimits,
+};
 
 // `filament-contract-codegen`'s generated exact-scalar oracles call
 // `filament_contract_runtime::exact` operators directly (`filament-contract-codegen`
@@ -23,18 +26,12 @@ use filament_exact::{compare_ieee, IeeeComparison, IeeeValue, Meter, Outcome, Sc
 // not-fully-constant payload when the prover cannot
 // determine which variant it holds, which does not discharge, independent of `Integer`'s own
 // representation. `compare_ieee` is `filament-exact`'s (FR-275) and reaches its `ieee` module
-// (`decode`, `Class`, `total_order_key`) without ever constructing a `BigInt` or a `Value`:
-// `IeeeValue` is a plain `(IeeeWidth, u64)` bit pattern, and every metering charge below it —
-// `Integer`-typed inside `Meter`/`Charge` (its `accounting` module) — is built from concrete,
-// non-symbolic widths and counts, so no case-split reaches either at all.
+// (`decode`, `Class`, `total_order_key`) without constructing a symbolic
+// `BigInt` or `Value`; `IeeeValue` is a plain bit pattern.
 //
-// Every limit below is `u64::MAX`, so metering never refuses: harnesses built on
-// `EXACT_UNLIMITED` are scoped to an unbounded budget and discharge nothing about
-// `Stop::Refused` or any `LimitKind` boundary. Those paths are unproved. The struct literal
-// names every field with no `..Default::default()` so a new member breaks the build rather than
-// silently defaulting into scope.
+// Fixed generous value limits admit the IEEE scalar test population.
 #[cfg(feature = "exact")]
-const EXACT_UNLIMITED: ScalarLimits = ScalarLimits {
+const EXACT_UNLIMITED: ValueLimits = ValueLimits {
     integer_bits: u64::MAX,
     decimal_digits: u64::MAX,
     scale_expansion: u64::MAX,
@@ -43,9 +40,6 @@ const EXACT_UNLIMITED: ScalarLimits = ScalarLimits {
     normalized_scalars: u64::MAX,
     unit_edges: u64::MAX,
     value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX,
-    projection_bytes: u64::MAX,
 };
 
 // Implements: TC-001
@@ -274,8 +268,7 @@ fn tc_003_option_helpers_preserve_definedness() {
 // for every bit pattern except NaN, which compares unequal to itself. `IeeeValue` is a bit
 // pattern, not a `BigInt`, so this stays cheap for the prover; see the wider module comment above
 // for the `Integer`/`BigInt` alternative this harness deliberately does not attempt. `unwind(8)`
-// bounds `Meter::charge`'s own bookkeeping loop over its two-entry size vector;
-// CBMC discharges the loop's unwinding assertion at that bound with room to spare.
+// covers the fixed scalar comparison and value admission.
 // Implements: TC-003
 #[cfg(feature = "exact")]
 #[kani::proof]
@@ -291,11 +284,19 @@ fn tc_003_exact_ieee_numeric_equal_matches_nan_unordered() {
     // misclassification inside `decode` and holds vacuously. Measured: with `is_nan` on both
     // sides, a `decode` that classifies every NaN as `Class::Finite` still verifies SUCCESSFUL.
     let is_nan = bits & 0x7f80_0000 == 0x7f80_0000 && bits & 0x007f_ffff != 0;
-    let mut meter = Meter::new(EXACT_UNLIMITED);
+    let bounds = Bounds::new(EXACT_UNLIMITED, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1_048_576);
     // `Ok`-ness is proved here, not assumed away: differing width is the only `IllTyped` cause
     // `compare_ieee` raises, and one operand compared with itself cannot differ in width.
     assert_eq!(
-        compare_ieee(IeeeComparison::NumericEqual, value, value, &mut meter).ok(),
+        compare_ieee(
+            IeeeComparison::NumericEqual,
+            value,
+            value,
+            &bounds,
+            &storage
+        )
+        .ok(),
         Some(Outcome::Completed(!is_nan)),
     );
 }

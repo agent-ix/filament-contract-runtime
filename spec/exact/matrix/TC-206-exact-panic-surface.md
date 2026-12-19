@@ -42,19 +42,18 @@ does not certify unretained monomorphizations or third-party object files.
    output or absent expected RT call is a failed gate, not a pass.
 4. Against the resolved `filament-exact` crate, compile a direct caller that
    creates zero and checks `NonZeroInteger::try_from(&zero) == Err(ZeroDivisor)`.
-   Compile a nonzero caller that reuses an admitted token for `exact_div`,
-   `div_rem_truncating` and `div_mod_floor`. Compile-fail callers pass a plain
-   `&Integer` to each helper and must be rejected by the type checker. These
-   controls test the public helper boundary, independently of the higher-level
-   operation's `Undefined::DivisionByZero` check. Update the runtime's resolved
-   dependency before claiming this control if its current lock predates the
-   FSL-owned admission API.
+   Compile-fail callers attempt to call the private `exact_div`,
+   `div_rem_truncating` and `div_mod_floor` helpers even with an admitted divisor.
+   Exercise the public bounded `divide` and `modulo` operations with a zero and
+   a nonzero divisor, using explicit value limits and storage. Check the
+   original semantic zero-divisor stop and the exposed quotient/remainder.
 
 ## Expected Results
 
 The unmodified exact probe builds with no `std`, retains all applicable
 runtime-owned calls and has no recognized panic relocation in those retained
-RT objects. The injected panic is detected. Zero cannot enter the three
-public kernel division helpers; a nonzero token works. The default
+RT objects. The injected panic is detected. Raw division helpers are
+inaccessible. The public bounded operations return the typed semantic stop
+for a zero divisor and the admitted mathematical value otherwise. The default
 NFR-001-AC-3 size band and FR-275-AC-10 dependency exclusion remain measured
 only by their existing default-profile gate.

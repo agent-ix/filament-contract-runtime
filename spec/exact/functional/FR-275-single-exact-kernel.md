@@ -22,7 +22,7 @@ port or re-implementation of any item `filament-exact` exports. The runtime shal
 its distinct `Value` enum, `CheckedEquality` evaluator, `planned_equality`,
 `plan_pairs` and collection membership walker; it shall consume FSV's
 `CheckedEquality::evaluate` over `filament_exact::Value` directly. The FSV evaluator shall call
-`filament_exact::planned_equality_with_plan` for its planned pair schedule. The runtime shall define
+the bounded kernel equality entry on evaluated operands. The runtime shall define
 no conversion layer or old-`Value` re-export. The end state also holds
 no ported FSL code at all: it is reached via `filament-exact`, `filament-semantic-value` (QSL-358),
 and the FSL evaluation leaf after IR-590 target acceptance.
@@ -88,7 +88,7 @@ crates that the runtime consumes.
 ## Behavior
 
 - **One kernel.** `filament-exact` is the one owner of values and value types, the kernel `Outcome` and
-  its `Undefined`, `Refusal` and `Incomplete` reasons, `Meter` charge-before-work accounting,
+  its typed `Stop` and semantic reasons, immutable `Bounds`, and `StorageBudget`,
   `Origin`/`Location` provenance, `NodeKey`, and the scalar and collection operations over them.
   The runtime defines none of them (interface-001-AC-3 and AC-5 state the same rule per item; AC-2 and AC-4 state that no path re-exports them).
   Deleting the runtime's definitions is deletion, not relocation: no module, re-export alias,
@@ -105,7 +105,7 @@ crates that the runtime consumes.
   `src/exact/expression.rs` under the bounded IR-1009 exception above. Quantity and unit
   graphs, checking environments, containment, enumeration declarations and carried
   definition vocabulary have already moved to their shared owners through IR-882.
-  The remaining port consumes shared `Value`, `Meter` and `Outcome` types. Its deletion
+  The remaining port consumes shared `Value`, `Bounds`, `StorageBudget` and `Outcome` types. Its deletion
   remains required; no alias or wrapper may retain it after the shared evaluator cutover.
 - **The end state.** There is no `exact` module. The runtime defines under the `exact` feature only the
   runtime-owned `scalar` items (the negotiators and their types, and `evaluate_boolean_short_circuit`
@@ -117,22 +117,24 @@ crates that the runtime consumes.
 - **Runtime-owned negotiators.** `negotiate_integer_division`, `negotiate_ieee` and their requirement,
   capability and disposition types are defined in the runtime's own source (interface-001-AC-8). They
   are not a port and not vendoring, and they are outside QSL-358 and the residue list. They
-  consume the FSL `Value`, `Meter` and `Outcome` types where they need one.
+  consume the FSL `Value`, `Bounds`, `StorageBudget` and `Outcome` types where they need one.
 - **Dependency spelling.** `filament-exact` and `filament-semantic-value` are optional Git dependencies on
   their own repositories, enabled only by the `exact` feature (interface-001-AC-11), and spelled
-  `branch = "main"` as every first-party dependency is (IR-434). It carries no `rev`, `tag` or
+  `branch = "track/bounded-exec"` during the bounded execution integration track (branch `main` in the ordinary ownership track). It carries no `rev`, `tag` or
   `path`, and no committed `[patch]`; local development against a sibling checkout uses the
   untracked `make use-local` patch. The runtime records no version, commit or digest of
   either shared crate in its sources or specification.
 - **One copy.** `Cargo.lock` holds one entry each for `filament-exact` and `filament-semantic-value`;
-  `quire-canonical` and `quire-canonical-derive` enter transitively. Inspect the committed
+  `filament-canonical` and `filament-canonical-derive` enter transitively. Inspect the committed
   `Cargo.lock` for the shared-crate entries. `make deny` runs cargo-deny's source and licence
   policy checks and the released `quire check-lock Cargo.lock` coherence command. `deny.toml` admits their three
-  own-repository Git sources plus the dev-only `ix-trace-rs` tooling source, and carries scoped
+  own-repository Git sources plus the compile-time first-party `ix-trace-rs` tooling source
+  (optional normal proc-macro dependency under `exact`, also a dev dependency; no
+  linked runtime implementation), and carries scoped
   licence exceptions for the four shared crates.
 - **Guarded edges.** No normal, build or dev dependency may resolve from the FSL workspace repository.
   `unknown-git = "deny"` rejects that repository because `allow-git` admits only those three
-  own-repository sources and the dev-only `ix-trace-rs` tooling source before AD-004 step 5;
+  own-repository sources and the compile-time `ix-trace-rs` tooling source before AD-004 step 5;
   the evaluation leaf's own repository may be admitted after that step. `make deny-mutations`
   adds FSL Git dependencies in scratch copies and
   requires cargo-deny's source-rejection diagnostic for normal, build and dev dependencies. A licence
@@ -151,7 +153,7 @@ crates that the runtime consumes.
   which needs the target's atomic compare-and-swap; the runtime's only `no_std` target,
   `thumbv7em-none-eabi`, has it. The runtime's own `exact` source uses no `std`.
 - **Footprint.** The default profile resolves no `filament-exact`, `filament-semantic-value`,
-  `quire-canonical` or `quire-canonical-derive`: the `filament-contract-runtime-footprint`
+  `filament-canonical` or `filament-canonical-derive`: the `filament-contract-runtime-footprint`
   measurement crate depends on the runtime with `default-features = false`, so NFR-001's 500 byte
   floor, 4 KiB ceiling and panic-path check measure the same code as before and `make size` is the
   check. The kernel's size is outside that budget, as the `exact` feature always was.
@@ -165,7 +167,7 @@ crates that the runtime consumes.
 - **Toolchain.** The root `Cargo.toml` `rust-version` is the single declared compiler floor for
   all features and the footprint measurement. `rust-toolchain.toml` selects Rust 1.100.0 for `make msrv`, the exact no-std feature row,
   and `make size`; the Cargo field remains the compatibility floor.
-- **Nothing is lost.** No requirement, acceptance criterion or test case is deleted by this move.
+- **Nothing is lost.** Each semantic requirement and its acceptance evidence is preserved by the ownership move. Bounded execution supersedes obsolete cumulative-work controls with corresponding stop and storage tests.
   A row whose evidence leaves the runtime stays in the matrix as planned, with the reason stated.
 
 ## Acceptance Criteria
@@ -175,16 +177,16 @@ crates that the runtime consumes.
 | FR-275-AC-1 | With `exact` enabled, no public item the runtime defines (in `scalar` or any other module) has the name of an item that `filament-exact` or `filament-semantic-value` exports. | Inspection (TC-197) |
 | FR-275-AC-2 | No module, alias or feature of the runtime keeps a removed kernel definition reachable; after the IR-882 value-bearing cutover, inspection finds no RT-defined second `Value`, `CheckedEquality` evaluator, pair walker or membership walker, `UnitId` resolver, `EnumShape` registry, `EffectiveId` registry, copy of `UnitTable`, `TypeEnvironment`, `EnumMemberIndex` or `EnumDeclaration`, conversion layer, adapter or old-`Value` re-export. Quantity, enum, reference and checked-equality paths use the FSV owners directly. | Inspection (TC-197) |
 | FR-275-AC-3 | `filament-exact` is an optional dependency of the runtime, enabled only by the `exact` feature. | Inspection (TC-197) |
-| FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories with `branch = "main"` and no `rev`, `tag`, `path` or committed `[patch]`. | Inspection (TC-197) |
-| FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `quire-canonical` and `quire-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
-| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `quire-canonical` own-repository Git sources and the dev-only `ix-trace-rs` first-party tooling source before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
+| FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories with `branch = "track/bounded-exec"` on this integration track and no `rev`, `tag`, `path` or committed `[patch]`. | Inspection (TC-197) |
+| FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `filament-canonical` and `filament-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
+| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `filament-canonical` own-repository Git sources and the compile-time `ix-trace-rs` first-party tooling source (optional normal proc-macro edge under `exact` and dev edge, no linked runtime implementation) before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
 | FR-275-AC-8 | `make deny` reports cargo-deny's `source-not-allowed` error for the FSL Git repository, and exits non-zero, when a normal, build or dev dependency resolves from it; a licence failure alone does not satisfy this. | Test (TC-198) |
 | FR-275-AC-9 | With `exact` enabled and `std` disabled, the runtime builds for `thumbv7em-none-eabi`. The row `build-exact-no-std-msrv` builds it on the root `rust-toolchain.toml` compiler. | Test (TC-199, `make test-features` row `build-exact-no-std-msrv`) |
-| FR-275-AC-10 | The dependency graph of `filament-contract-runtime-footprint` for `thumbv7em-none-eabi` contains no `filament-exact`, `filament-semantic-value`, `quire-canonical` or `quire-canonical-derive`, and after AD-004 step 5 contains no evaluation leaf. | Test (TC-199) |
+| FR-275-AC-10 | The dependency graph of `filament-contract-runtime-footprint` for `thumbv7em-none-eabi` contains no `filament-exact`, `filament-semantic-value`, `filament-canonical` or `filament-canonical-derive`, and after AD-004 step 5 contains no evaluation leaf. | Test (TC-199) |
 | FR-275-AC-11 | `make size` measures linked `.text` plus `.rodata` inside NFR-001-AC-3's 500 byte to 4 KiB band. | Test (TC-199, `make size`) |
 | FR-275-AC-12 | The runtime has no test that compares its output with a second implementation of the kernel or that depends on a crate from the FSL Git repository. | Inspection (TC-197) |
 | FR-275-AC-13 | The runtime contains no file copied from the FSL repository and no port of FSL code, where a port is code that keeps the FSL authority's item names and order. The residue list is not an allowance: every item on it is a violation of this criterion, which stays unmet while the list is non-empty. The runtime-owned negotiators are not ports. | Inspection (TC-197) |
-| FR-275-AC-14 | The kernel move deletes no requirement, acceptance criterion or test case. | Inspection (TC-197) |
+| FR-275-AC-14 | The kernel ownership move preserves semantic requirements, criteria and evidence. The bounded execution migration replaces obsolete cumulative-work controls with bounded operation evidence. | Inspection (TC-197) |
 | FR-275-AC-15 | Every matrix row whose evidence leaves the runtime in the kernel move carries a planned status with a stated reason, because the status vocabulary has no "verified upstream" status (a planner question, no status is invented). | Inspection (TC-197) |
 | FR-275-AC-16 | The runtime has no `filament_contract_runtime::exact` module and no `pub use` of `filament-exact`, `filament-semantic-value` or the evaluation leaf crate; the only items it defines under the `exact` feature are the `scalar` items (the backend negotiators and their types, `evaluate_boolean_short_circuit` and `ShortCircuitConnective`), and no file under `src/exact` exists. | Inspection (TC-197) |
 | FR-275-AC-17 | Every item the runtime defines under the `exact` feature, other than the `scalar` items, is named in the residue list, and the list records no exception, expiry or approval. | Inspection (TC-197) |
@@ -261,7 +263,7 @@ and is deleted in step 1.
   codegen owner) and is not a runtime requirement. This requirement covers the runtime only, so
   IR-342 stays open after it merges for the codegen part; the team leader coordinates it. Checked
   read-only at the IR repository's main: it declares no dependency on `filament-exact` and holds no
-  copy of the exact kernel (no `Meter`, `ScalarLimits` or kernel `Outcome` definition), so IR needs
+  copy of the exact kernel (no kernel bounds or outcome definition), so IR needs
   no requirement from this ticket.
 
 ## Consumer Verification Plan

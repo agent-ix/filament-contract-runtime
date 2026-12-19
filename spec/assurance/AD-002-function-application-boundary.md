@@ -15,7 +15,7 @@ relationships:
 
 The optional `exact` feature retains the existing function-application implementation
 in `src/exact/expression.rs`, exposed by `src/exact/mod.rs`. Exact values, operations,
-outcomes and metering belong to `filament-exact`; type environments, object closures and
+outcomes and value/storage bounds belong to `filament-exact`; type environments, object closures and
 stop conversion belong to `filament-semantic-value`. RT is not a second semantic authority
 for those shared values.
 
@@ -35,17 +35,18 @@ those are the upstream admission obligations. `CheckingLimits::nodes` is carried
 cannot count a generated body that exposes no AST.
 
 `plan_call` and `plan_evaluation` validate arguments and the checked-expression/package
-association without taking a meter. `CheckedPackage::call` validates first, charges one
-`function.call` work unit, then starts the generated body. `evaluate` starts its root
-without that call charge and charges requested child calls. Both retain typed
-`InputRefusal` before execution and the shared `Outcome` after execution.
+association before body execution. `CheckedPackage::call` validates the inputs, polls the shared
+cancellation handle and admits live storage before starting the generated body. `evaluate` uses the
+same context for its root and all requested children. Both retain typed input refusals, shared kernel
+stops and location/loss evidence.
 
-Execution owns suspended body states in an explicit heap vector and resumes one
-transition at a time. A body transition requests a child call or returns an outcome;
-it does not synchronously invoke another checked body. The shared meter is borrowed
-through `RefCell`; package reentry or an incompatible borrow is a typed invariant
-refusal. Heap allocation is part of this opt-in `alloc` feature. There is no promise
-that allocator exhaustion becomes a recoverable result. RT introduces no ambient I/O.
+Execution owns suspended states in an explicitly admitted heap stack. A state factory declares
+its additional owned storage so the runtime can acquire a lease before creating the state.
+Pending inputs and retained results have corresponding owner leases. The loop invokes one
+transition at a time and polls the original cancellation handle before dispatch and child entry.
+On pop or stop, suspended-state storage is released. A stopped child does not resume its parent.
+A package re-entry remains a typed invariant refusal. The runtime propagates fallible storage
+admission and allocation causes directly. RT introduces no ambient I/O.
 
 ## Decisions
 

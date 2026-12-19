@@ -135,8 +135,7 @@ upstream `filament-exact` crate leaves the seam's items and their ownership as s
 paths consumers name to the owning crates.
 
 Ownership follows FSL ADR-013 O-13 and O-16 and ADR-011 X-1. `filament-exact` is the one owner of the
-exact value kernel: values and value types, the kernel evaluation `Outcome` with its `Undefined`,
-`Refusal` and `Incomplete` reasons, charge-before-work `Meter` accounting, `Origin`/`Location`
+exact value kernel: values and value types, the kernel evaluation `Outcome` and typed `Stop`, shared immutable `Bounds`, owner-local `StorageBudget`, `Origin`/`Location`
 provenance, the checked `NodeKey`, and the scalar and collection operations over them. The kernel
 does not define, today, the function-application boundary (`Frame`, `Body`, `CheckedPackage`,
 `Evaluation`, `plan_call`), the static checking environments generated oracles build before they
@@ -182,12 +181,12 @@ exact:
     owner: filament-exact
     rule: every exact item whose name the upstream filament-exact crate exports
     runtime_role: no runtime definition and no re-export; consumers name filament-exact's own path
-    named_kernel_types: [Value, ValueType, Outcome, Refusal, Undefined, BoundViolation, Meter, ChargePoint, Incomplete, ScalarLimits, NodeKey, Origin, Location]
+    named_kernel_types: [Value, ValueType, Outcome, Refusal, Undefined, BoundViolation, Stop, Bounds, ValueLimits, StorageBudget, Cancel, NodeKey, Origin, Location]
     oracle_restriction: a generated oracle proving a kernel operation, or a runtime operation that calls one, may not call that operation for its own expectation (ADR-013 O-13; ADR-011 §2.3 rule 8)
     consumed:
       values: [Value, ValueType, FieldDeclaration, Presence, CardinalityBound, CollectionKind, CollectionType]
-      outcomes: [Outcome, Refusal, IllTyped, IllTypedCause]
-      accounting: [Meter, ScalarLimits]
+      outcomes: [Outcome, Stop, SemanticStop, PhysicalStop, Refusal, IllTyped, IllTypedCause]
+      execution_bounds: [Bounds, ValueLimits, StorageBudget, Cancel]
       provenance: [Origin, Location]  # expected future use; not consumed by generated oracle or codegen source today
       identity: [NodeKey]
       integer_rational: [Integer, IntegerDomain, IntegerInterval, IntegerArithmetic, evaluate_integer_arithmetic, Rational, RationalDomain, RationalArithmetic, evaluate_rational_arithmetic, OrderingOperator, OrderedOperands, order_numbers, ComparisonOperator]
@@ -224,7 +223,7 @@ exact:
     - filament-contract-runtime -> filament-exact (normal, optional, enabled only by the exact feature)
     - filament-contract-runtime -> filament-semantic-value (normal, optional, enabled only by the exact feature)
     - filament-contract-runtime -> FSL evaluation leaf (target after IR-590 implementation passes RT no_std acceptance; not an IR-583-only deletion trigger)
-    - filament-semantic-value -> filament-exact and quire-canonical (own-repository Git dependencies)
+    - filament-semantic-value -> filament-exact and filament-canonical (own-repository Git dependencies)
     - filament-exact -> no filament-contract-runtime, filament-contract-codegen, filament-contract-ir or filament-spec-language crate (leaf)
     - filament-contract-codegen and generated oracles -> filament_exact and filament_semantic_value, by their own paths (no filament_contract_runtime::exact)
     - filament-contract-codegen -> filament-exact (normal; ADR-011 X-1)
@@ -252,7 +251,7 @@ features, and `compatibility.msrv` refers to that field. The end state (no porte
 | interface-001-AC-2 | The runtime shall not re-export, by `pub use`, alias, wrapper or feature, any item that `filament-exact`, `filament-semantic-value` or the evaluation leaf crate exports. | Inspection |
 | interface-001-AC-3 | Where the upstream `filament-exact` crate exports an item name, the runtime shall contain no public item definition with that name. | Inspection |
 | interface-001-AC-4 | The runtime shall expose no item named in the `kernel.consumed` lists of the `exact` contract block at any `filament_contract_runtime` path, whether defined or re-exported there. | Inspection |
-| interface-001-AC-5 | The runtime shall define none of `Value`, `ValueType`, `Outcome`, `Refusal`, `Undefined`, `BoundViolation`, `Meter`, `ChargePoint`, `Incomplete`, `ScalarLimits`, `NodeKey`, `Origin` or `Location` (the `named_kernel_types` list): an explicit per-type instance of interface-001-AC-3. | Inspection |
+| interface-001-AC-5 | The runtime shall define none of `Value`, `ValueType`, `Outcome`, `Refusal`, `Undefined`, `BoundViolation`, `Stop`, `Bounds`, `ValueLimits`, `StorageBudget`, `Cancel`, `NodeKey`, `Origin` or `Location` (the `named_kernel_types` list): an explicit per-type instance of interface-001-AC-3. | Inspection |
 | interface-001-AC-6 | The runtime's library source shall not call a `NodeKey` constructor. | Inspection |
 | interface-001-AC-7 | The runtime shall not define `Frame`, `Body`, `CheckedPackage`, `Evaluation` or `plan_call` in its own source (FR-275; no exception, no expiry). | Inspection |
 | interface-001-AC-8 | The runtime shall define the `negotiate_*` predicates AD-016 WP7 selects (today: `negotiate_integer_division`, `negotiate_ieee`) and the requirement, capability and disposition types they take and return in its own source. | Inspection |

@@ -10,39 +10,24 @@ relationships:
 
 ## Description
 
-Check the typed outcome envelope and the closed reason and vocabulary enums of the `exact`
-surface. The former RT-local kernel tests left with the copied implementation.
+Bounded execution consumer evidence.
 
-## Ownership and evidence
-
-Kernel-owned after IR-349 removes the local copy. RT `tests/exact_outcome_consumer.rs` binds
-FR-006-AC-1 through the runtime's Boolean evaluator and exhaustively matches the consumed
-kernel reason enums. Kernel refusal code and cause spellings
-are tested by [filament-exact FR-096-AC-8](ix://agent-ix/filament-exact/FR-096); public scalar outcome stops by
-`FR-362-AC-11`; charge and limit spellings by `FR-368-AC-1` and `FR-368-AC-2`.
-FR-006-AC-6 is an ownership inspection, not a TC-016 test criterion. The two retired
-four-code tests and their stale tags were removed with the local kernel tests. Owner tests
-establish the kernel vocabulary; RT's `consumed_kernel_charge_points_match_authoritative_vocabulary`
-and `consumed_kernel_limit_kinds_match_authoritative_scalar_limits_vocabulary` compare the
-consumed public enums against QSpec's published vectors and reject undeclared spellings.
-Both consumer tests bind FR-006-AC-3.
+Exercise the actual runtime Boolean consumer using its caller's bounds and storage owner.
 
 ## Test Procedure
 
-1. Build one outcome of each disposition, including completed `true` and `false`; compare every
-   pair for equality and check that only completed outcomes yield a value.
-2. Inspect the consumed kernel `Outcome::Refused(Refusal)` and `Outcome::Undefined(Undefined)`
-   reason enums and the `Incomplete` record with its `LimitKind` and `ChargePoint` fields.
-   Confirm the runtime exposes no separate reason carrier. Do not infer the kernel
-   code/cause census from the retired local four-code tests.
-3. Compare every `ChargePoint` and `LimitKind` spelling with the complete QSpec
-   `filament.value.accounting/v1` vocabulary. Round-trip each declared spelling through its enum
-   value and back, reject undeclared spellings, and check that `equality.plan-form` round-trips as
-   its own charge point, distinct from `equality.plan`.
+1. Complete true and false; assert both are completed values.
+2. Exercise semantic undefinedness and a typed semantic refusal. Check the original nested reason.
+3. Exercise a value-limit, physical storage denial and observed cancellation through a selected
+   operation. Compare the original kernel Stop, including its bound/needed information or cause.
+4. Inspect direct owner imports and match the typed stop vocabulary. Confirm no partial value
+   or alternative runtime outcome-reason vocabulary.
 
 ## Expected Results
 
-Four distinct dispositions; only `Completed` yields a value. `Refusal` and `Undefined`
-are closed reason enums, while `Incomplete` carries closed `LimitKind` and `ChargePoint`
-reasons in a typed record. The charge and limit spellings match QSpec.
-FR-006-AC-6's kernel code/cause ownership is inspected separately under FR-275.
+The consumer preserves value and typed stop distinctions without converting any stop to false
+or losing its cause. FR-006-AC-1 and AC-3 retain direct consumer evidence.
+
+## Status
+
+PLANNED until the bounded consumer controls execute.

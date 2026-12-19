@@ -28,7 +28,7 @@ agent-ix/filament-contract-runtime#34.
    are `RequiresBound` with every required bound present; check each negotiates that disposition and
    that neither is reported `Unsupported`.
 3. Inspect `negotiate_ieee`'s signature (`&[IeeeItemRequirement], &IeeeBackendCapabilities`) and
-   confirm it takes no `Meter` parameter, so no application-time charge is reachable from it by
+   confirm it takes no execution context, so no evaluation is reachable from it by
    construction; check the `compile_fail` doctest on `IeeeDisposition` proves no disposition is
    convertible into an `Outcome` variant or an `InputRefusal`, which is also FR-009-AC-5's evidence.
 4. Apply a function whose requirements negotiate `Supported`; check the application completes
@@ -37,7 +37,7 @@ agent-ix/filament-contract-runtime#34.
 ## Expected Results
 
 A function whose declared operator requirements no registered backend can discharge negotiates
-`unsupported` with the capability cause named, before any application and with no `Meter`
+`unsupported` with the capability cause named, before any application and with no execution context
 participation; a function whose requirements are dischargeable negotiates `Supported` or
 `RequiresBound` and applies normally; and no disposition appears as an `Outcome` variant or an
 `InputRefusal`.

@@ -52,7 +52,7 @@ an executor invariant failure, never a default payload or property verdict.
 retains the original shared checked equality, including its operator, conversions,
 selected unit facts and filtered enum-member metadata. Operands evaluate left
 before right, and evaluation calls that plan against the retained native type
-environment and cumulative native meter. The compiler supplies the same admitted
+environment and shared invocation bounds and storage owner. The compiler supplies the same admitted
 environment that checked it. RT does not reconstruct its schedule, scan a package
 enum inventory or infer one from runtime values. Native outcomes and resource
 stops retain their typed cause and original source evidence.

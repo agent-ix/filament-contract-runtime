@@ -27,4 +27,4 @@ position and the finite-proof seam. Evidence: `tests/exact_negotiation.rs` (`--f
 ## Expected Results
 
 One disposition per item in input order; the first failed check names the cause; `RequiresBound`
-appears only when no `unsupported` cause applies; no `Meter` participates.
+appears only when no `unsupported` cause applies; no execution context participates.

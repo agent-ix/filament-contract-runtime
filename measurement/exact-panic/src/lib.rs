@@ -4,7 +4,7 @@
 #![no_std]
 extern crate alloc;
 
-use alloc::{boxed::Box, vec};
+use alloc::vec;
 use core::hint::black_box;
 #[cfg(target_os = "none")]
 use core::{
@@ -14,13 +14,13 @@ use core::{
 };
 
 use filament_contract_runtime::{
-    exact::{BodyStep, CheckMode, CheckingLimits, Frame, PackageDeclarations},
+    exact::{Body, BodyStep, CheckMode, CheckingLimits, Frame, PackageDeclarations},
     scalar::{
         evaluate_boolean_short_circuit, negotiate_ieee, negotiate_integer_division,
         IeeeBackendCapabilities, IntegerDivisionConsumer, ShortCircuitConnective,
     },
 };
-use filament_exact::{Meter, Outcome, ScalarLimits, Value};
+use filament_exact::{Bounds, Cancel, Outcome, StorageBudget, StorageClass, Value, ValueLimits};
 use filament_semantic_value::object_closure::ObjectClosure;
 
 // The archive is inspected, never executed. A refusing allocator satisfies
@@ -43,7 +43,7 @@ unsafe impl GlobalAlloc for NoAllocation {
 #[global_allocator]
 static ALLOCATOR: NoAllocation = NoAllocation;
 
-const LIMITS: ScalarLimits = ScalarLimits {
+const LIMITS: ValueLimits = ValueLimits {
     integer_bits: u64::MAX,
     decimal_digits: u64::MAX,
     scale_expansion: u64::MAX,
@@ -52,9 +52,6 @@ const LIMITS: ScalarLimits = ScalarLimits {
     normalized_scalars: u64::MAX,
     unit_edges: u64::MAX,
     value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX,
-    projection_bytes: u64::MAX,
 };
 
 #[cfg(target_os = "none")]
@@ -76,29 +73,43 @@ pub extern "C" fn filament_runtime_exact_panic(input: u32) -> u32 {
         black_box(&[]),
         black_box(&IeeeBackendCapabilities::default()),
     ));
-    let mut meter = Meter::new(LIMITS);
+    let bounds = Bounds::new(LIMITS, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1_048_576);
     let boolean = black_box(evaluate_boolean_short_circuit(
         ShortCircuitConnective::And,
         input & 1 != 0,
         || Outcome::Completed(input & 2 != 0),
-        &mut meter,
+        &bounds,
+        &storage,
     ));
-    let package = black_box(PackageDeclarations::default())
-        .check(CheckMode::Linked, CheckingLimits::default());
+    let package = black_box(PackageDeclarations::default()).check(
+        CheckMode::Linked,
+        CheckingLimits::default(),
+        &bounds,
+        &storage,
+    );
     let evaluation = package.ok().and_then(|package| {
         let expression = package
             .check_expression(
                 vec![],
                 filament_exact::ValueType::Boolean,
-                Box::new(|_| {
-                    Box::new(|_: &Frame<'_, '_>, _: Option<Value>| {
+                Body::new(0, |_| {
+                    |_: &Frame<'_, '_>, _: Option<Value>| {
                         BodyStep::Return(Outcome::Completed(Value::Boolean(true)))
-                    })
+                    }
                 }),
+                &bounds,
+                &storage,
             )
             .ok()?;
         package
-            .evaluate(&expression, vec![], &ObjectClosure::default(), &mut meter)
+            .evaluate(
+                &expression,
+                vec![],
+                &ObjectClosure::default(),
+                &bounds,
+                &storage,
+            )
             .ok()
     });
     let boolean_score = u32::from(matches!(boolean, Outcome::Completed(true)));

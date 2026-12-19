@@ -76,7 +76,7 @@ remaining migration contract, not present conformance claims.
 | Optional adapters | `snapshot_json`, `proptest_adapter` | RT `snapshot-json` allocating codec and `proptest` development adapter |
 | Runtime-owned scalar behavior | `scalar/{mod,boolean,division,ieee}.rs` | `exact`; backend negotiation and lazy Boolean connective |
 | Existing expression implementation | `exact/{mod,expression}.rs` | `exact`; temporary staged exception IR-1009, expiry below |
-| Shared value and operation kernel | `filament-exact` | imported directly; no RT scalar/value/meter copy |
+| Shared value and operation kernel | `filament-exact` | imported directly; no RT scalar/value/bounds copy |
 | Shared type, equality, closure and vocabulary support | `filament-semantic-value` | imported directly; canonical support is transitive |
 
 `src/exact` no longer contains the old scalar, quantity, unit, enum, collection,
@@ -96,11 +96,11 @@ those six, so "same declaration" is a candidate for "same semantics", settled by
 
 | Class | Count | Rule | Names |
 | --- | --- | --- | --- |
-| Same declaration | 49 | delete, depend on the shared crate | e.g. `BoundViolation`, `BoundedInteger`, `ScalarLimits`, `Incomplete`, `IntegerInterval`, `NodeKey`, `ValueGraph`, `GraphRefusal`, `EnumDeclaration`, `PackageRefusal`, `DecimalLoss`, `IeeeValue` |
+| Same declaration | 49 | delete, depend on the shared crate | e.g. `BoundViolation`, `BoundedInteger`, `IntegerInterval`, `NodeKey`, `ValueGraph`, `GraphRefusal`, `EnumDeclaration`, `PackageRefusal`, `DecimalLoss`, `IeeeValue` |
 | Same declaration except RT adds `#[non_exhaustive]` | 45 | delete; consumers lose `#[non_exhaustive]` (see Risks) | e.g. `Outcome`, `LimitKind`, `RoundingMode`, `IeeeWidth`, `IllTypedCause`, `ComparisonOperator`, `ValueLoss`, `CheckMode`, `Component` |
 | Same fields, boxed in RT | 7 | delete; representation only | `Decimal`, `DecimalType`, `Rational`, `RationalDomain`, `Text`, `EnumValue`, `CompoundUnit` |
 | Same value, different representation | 1 | delete; layout only | `Integer` (RT `{small: i64, big: Option<Box<BigInt>>}`, FSL `(BigInt)`) |
-| Same name, different declaration | 22 | delete in the step; consumers repoint to the owner type, no adapter | `Meter`, `ChargePoint`, `InjectedDenial`, `Refusal`, `Undefined`, `Value`, `ValueType`, `Quantity`, `QuantityOperation`, `ObjectReference`, `ObjectTypeDeclaration`, `FieldDeclaration`, `TypeEnvironment`, `CheckedEquality`, `DeclarationCause`, `CollectionType`, `UnitGraph`, `CheckingLimits`, `InputRefusal`, `PackageCause`, `Origin`, `Location` |
+| Same name, different declaration | 22 | delete in the step; consumers repoint to the owner type, no adapter | `Refusal`, `Undefined`, `Value`, `ValueType`, `Quantity`, `QuantityOperation`, `ObjectReference`, `ObjectTypeDeclaration`, `FieldDeclaration`, `TypeEnvironment`, `CheckedEquality`, `DeclarationCause`, `CollectionType`, `UnitGraph`, `CheckingLimits`, `InputRefusal`, `PackageCause`, `Origin`, `Location` |
 | RT-only | runtime-owned `scalar` items and temporary `expression` items, including the `Body` alias | keep (the 11 `scalar` items), delete when the evaluation leaf lands (the `expression` items, Q-1), or delete with a successor (below) | see What this crate keeps |
 
 The six read in full:
@@ -109,8 +109,8 @@ The six read in full:
 | --- | --- |
 | `Integer` | same public methods (`zero`, `one`, `is_zero`, `is_negative`, `magnitude_bits`, `decimal_digits`, `to_u64`, `is_even`), `From<i64>`, `From<i128>`, `From<u64>`, `FromStr`, `Display`, and the same `Debug` text. RT holds an inline `i64` that promotes to a boxed `BigInt` (laid out for CBMC, `verification/kani.rs`); FSL wraps a `BigInt`. FSL adds `From<usize>` and makes the arithmetic methods public. Same semantics, different layout |
 | `Decimal` | same constructors and accessors, same `evaluate_decimal` signature; RT boxes its two fields. FSL adds the typestate `Placement`, `Placed`, `Admitted` and drops `#[non_exhaustive]` on `RoundingMode` and `DecimalOperation`. Same semantics, different layout |
-| `Outcome` | the enum is the same four variants; RT adds `#[non_exhaustive]`, `#[repr(u64)]` and `From<T>`. The payloads differ: `Undefined` gains `SumOutOfDomain` and loses `Copy`; `Refusal` is a `Copy` enum in RT whose only fields are `would_be`, the two admitted flags and the cardinality record, and carries its targets in FSL (`IntegerOutOfDomain { target }`, `ForeignReference { required, supplied }`, and so on) with different `code()` and `cause()` results. Different |
-| `Meter` | RT: ten counters, injected denial, an always-on admitted-charge log capped at `CHARGE_LOG_CAPACITY`, `charge_log_truncated`; FSL: counters, a `Cancel` handle, the log only under `test-support`, `Charge` and `charge` public, 62 charge points against 52 (ten more: `DeclarationCheck`, `DispatchSelect`, `GraphEdge`, `GraphExpand`, `GraphResultRetain`, `LookupKey`, `LookupResultRetain`, `ModelDeref`, `ModelNavigate`, `PopulationVisit`), `InjectedDenial::occurrence` is `u64` (RT `NonZeroU64`). Read from `check_injected`: the denial is matched on the count of admissions and never cleared, and a denied charge does not advance that count, so every later charge at the denied point is denied again (single-shot denial semantics are not executed here). Different |
+| `Outcome` | Historical declarations differed in payloads and representation. The current single owner provides completed values and typed stops. |
+| Evaluator admission model | Historical cumulative accounting comparison superseded by the bounded kernel contract. Current consumers use shared value bounds, storage ownership and cancellation. |
 | `NodeKey` | same 32 bytes, `Display` and `Debug`. RT has two local constructors, `from_bytes` and `from_hex`; both leave with the local definition in the cutover. `filament-exact` provides `from_digest` and `decode_admitted`; RT library code constructs no shared key and owns no hex decoder. |
 | `ObjectClosure` | no RT type has the name. RT's `ObjectEnvironment` is the same algorithm (admit objects, fill slots, check every reference is a member, same four cause variants). FSL's `new` takes a `tolerated_dangling` list, adds `find`, and `attribute` takes a `FieldRef` where RT takes a `&str`; the refusal boxes its object. Successor under another name, different signatures |
 
@@ -158,8 +158,7 @@ RT/paired-CG cutover then removes the local implementation and old path, with no
 fallback or compatibility layer. An interface-only delivery is not the usable owner.
 The full end-state criteria retain their meaning and stay open until actual evidence.
 
-Deleted outright: everything else in `src/exact`, `mod.rs` included (`CHARGE_LOG_CAPACITY` and
-`charge_log_truncated` have no counterpart and go with `Meter`; R-4), with its tests (`src/exact_*_tests.rs` and the
+Deleted outright: everything else in `src/exact`, `mod.rs` included, with its tests (`src/exact_*_tests.rs` and the
 kernel halves of `tests/exact_*.rs`). No test comparing this crate's output with a second
 implementation is kept (FR-275). RT-only names with a successor in the shared crates under another
 name, each with a changed representation (`UniverseIdentity` is a `Box<[u8]>`, `UniverseId` a 32-byte
@@ -206,7 +205,7 @@ records the gap.
   architecture neither changes nor closes it.
 - Group 2, the shared crates' repository sources and source guard (Q-6, decided):
   `filament-exact` already uses its own repository. The dependency step adds the optional
-  own-repository `filament-semantic-value` edge and transitive `quire-canonical` graph, then
+  own-repository `filament-semantic-value` edge and transitive `filament-canonical` graph, then
   removes the FSL repository allow-list entry and the stale 14 name bans. FR-275 Dependency
   spelling, One copy, Guarded edges, AC-4, AC-7, AC-8 and AC-10, interface-001 AC-11 and AC-14,
   TC-197 through TC-199, the Rust `check_deny_source` binary (`make deny-mutations`), the footprint
@@ -249,7 +248,7 @@ The 79 distinct names those emitters use from `exact` split as: 16 same-declarat
 becomes a dead pattern); 12 free functions (path change, except `convert_quantity`, whose first parameter
 changed from `&Quantity` to `UnitQuantity<'_>`; the other eleven signatures were not compared); 8 with a
 changed layout only (`Integer` and the seven boxed names; path change); 14 different-declaration
-(`Meter`, `Refusal`, `Value`, `ValueType`, `Quantity`, `QuantityOperation`, `TypeEnvironment`,
+(the former evaluation admission context, `Refusal`, `Value`, `ValueType`, `Quantity`, `QuantityOperation`, `TypeEnvironment`,
 `CheckedEquality`, `CheckingLimits`, `CollectionType`, `DeclarationCause`, `FieldDeclaration`,
 `InputRefusal`, `ObjectTypeDeclaration`); and 6 RT-only (`PackageDeclarations`, `CheckedPackage`,
 `CheckRefusal`, `Frame`, `FunctionDeclaration`, `ObjectEnvironment`: the evaluation leaf, Q-1). The 14 change more than the
@@ -260,8 +259,7 @@ new `Population(PopulationId)`; CG's exhaustive renderers of both meet all of th
 enum keeps.
 Two uses require repointing in CG: its current key conversion in `oracle/equality` and emitted
 `rt::NodeKey::from_bytes([..])` literals become `WireNodeId` literals. Only FSL converts them to
-`NodeKey` by lookup in its admitted node table, through ADR-011 E4 and the `replay` facade. CG uses neither
-the charge log, `charge_log_truncated` nor `CHARGE_LOG_CAPACITY` (grep). The harness and verdict paths
+`NodeKey` by lookup in its admitted node table, through ADR-011 E4 and the `replay` facade. The generated-code migration follows the new bounded context in its assigned Block. The harness and verdict paths
 (`filament_contract_runtime::{Verdict, CampaignReport, ...}` in `src/strategy/` and
 `src/oracle/boolean_v1.rs`) name the core, not `exact`, and do not change.
 
@@ -280,12 +278,11 @@ accepted current layout and dependency graph are stated above.
 The remaining RT cutover requires the usable IR-590 `no_std` implementation and target
 acceptance. The historical interface request is not a current interface-absence claim.
 
-The removed `CheckingLimits::depth`, `DepthAboveMaximum` and `MAX_CALL_DEPTH` followed FSL FR-262's
-work-fuel-only call rule.
+The historical removal of the static depth limit does not preclude bounded live frame and
+suspended-state storage. FR-273 now specifies the runtime storage admission and cancellation rule.
 
 R-3 is now decided below: RT's three extra `PackageCause` variants retire, rather than move to
-FSV. The injected denial is not single-shot and `occurrence`
-admits zero (FR-010-AC-6); `Origin` and `Location` are defined twice by FSL, in `filament-exact` as a
+FSV. `Origin` and `Location` are defined twice by FSL, in `filament-exact` as a
 provenance pair (node key and occurrence) and in `filament-semantic-value` as the call-path pair this
 crate's function application uses (the two crates' `Origin` and `Location` differ from each other;
 `FieldDeclaration` is likewise defined in both and differs).
@@ -301,7 +298,7 @@ FSL lane), so the end state names those repositories, not the FSL repository.
 | RT to `filament-exact` | normal, optional (`exact`), git `branch = "main"` on its own repository | declared on the `agent-ix/filament-exact` repository and used by `src/exact` | retained; one lock entry |
 | RT to `filament-semantic-value` | same, own repository | consumed by scalar stop handling and the expression implementation; one lock entry | retained shared owner |
 | RT to the evaluation leaf crate | same, own repository (Q-1: IR-583 interface, IR-590 implementation) | absent | added in step 5 after the usable `no_std` implementation passes RT target acceptance, with deletion of the `expression` items; one lock entry |
-| RT to `quire-canonical` | transitive, through `filament-semantic-value` (git, own repository, adds `sha2`, `ryu-js`, `serde`, `thiserror`) | resolved under `exact`; own-repository source and licence exceptions admitted | retained while semantic-value is consumed |
+| RT to `filament-canonical` | transitive, through `filament-semantic-value` (git, own repository, adds `sha2`, `ryu-js`, `serde`, `thiserror`) | resolved under `exact`; own-repository source and licence exceptions admitted | retained while semantic-value is consumed |
 | RT to the FSL repository | none | none: its `allow-git` entry and 14 name bans were removed in step 2; `unknown-git = "deny"` is the guard | none |
 | footprint crate to any of them | none | none | none (FR-275-AC-10, extended to every shared crate) |
 | RT to IR, CG | none | none | none |
@@ -375,10 +372,10 @@ TC-197 and TC-199 remain planned where their full end-state evidence depends on 
 The IR-1293 staged exception permits only the retained expression scope until the stated expiry; it adds no fallback, alias or compatibility layer.
 
 The depth redesign tracked by IR-497 can be specified and verified in the existing `std`
-system: explicit scheduler frames, one active generated-body transition, exact work-unit
-fuel, and iterative `ValueType`/`CollectionType` handling. FR-273-AC-7's required
+system: explicit scheduler frames, admitted live storage, cancellation before dispatch, one active
+body transition, and iterative `ValueType`/`CollectionType` handling. FR-273-AC-7's required
 std call test is 4,096 calls on a 64 KiB native stack; FR-273-AC-9/10/11 and their
-TC-194 procedures remain intact. The 100,000-call, 512 KiB native-thread test belongs
+TC-194 procedures retain semantic and deep-stack evidence under the bounded contract. The 100,000-call, 512 KiB native-thread test belongs
 to the distinct FSL-leaf acceptance in FR-273-AC-13. IR-497 also owns the std
 `CallDepthExceeded` removal required by RT FR-278-AC-1 and filament-exact FR-369-AC-1;
 neither criterion waits for the no_std leaf. The existing exact-profile
@@ -404,7 +401,7 @@ CG PR that adopts the new paths.
 | --- | --- | --- | --- |
 | 1 | Spec only; needs no ticket. Historical step-1 scope: amend Group 1 only: FR-275 (Description, Outputs, Behavior "The residue" and "The end state", AC-1, AC-16, AC-17) and interface-001 (prose, contract yaml `module`, `runtime_role`, `runtime_owned`, `outside_exact` and the `exact` dependency line, AC-1 to AC-6, AC-10) to no re-export (Q-2). The interim retention decision is the bounded IR-1009 exception (Interim). AC-18 and AC-13 stay. Groups 2 and 3 are not touched here | none | `make spec` not above baseline |
 | 2 | IR-582 delivered the repositories and `filament-exact` already uses its own repository. Add optional `filament-semantic-value` under `exact` (`Cargo.toml`, lock); admit the three own-repository Git sources and their scoped licences in `deny.toml`; remove the FSL-repository `allow-git` and the 14 name bans; amend Group 2, TC-197 through TC-199 and `CLAUDE.md`; require the FSL source rejection in `make deny-mutations` and keep the footprint graph free of the shared crates. No runtime source deletion or semantic behavior claim | none | G, with `deny-mutations` green; the Rust gate proves the FSL Git source is rejected |
-| 3 (IR-349) | Create the `scalar` module and move all 11 runtime-owned items there from `src/exact/{boolean,division,ieee}.rs`; scalar, outcome, accounting, text: delete `integer`, `rational`, `decimal`, `comparison`, `numeric`, `text`, `accounting`, `outcome`; reduce `division`, `ieee` to the negotiators; drop the four direct dependencies; adapt `Value` and the rest to the shared scalars; the object-reference universe changes from `UniverseIdentity` to `UniverseId`, because the shared `Refusal::ForeignReference` carries `UniverseId` values and the equality code builds it from an `ObjectReference`; `verification/kani.rs` and `tools/runtime-gates/` repoint, and the proofs run against the shared `Integer` (Q-3), with no RT-local shadow type; every `#[non_exhaustive]` on the kept `scalar` enums is dropped and matches are exhaustive (Q-4), and interface-001's `compatibility.enums: non-exhaustive` statement is amended in this step to match | `rt::` scalar, outcome, meter, text paths to `filament_exact::`; manifest names the two crates; the Kani generator's `rt::Integer` and `rt::Outcome`; CG's wildcard and `unreachable!` arms over the shared enums removed | G; needs step 2, so IR-582; does not need IR-583 |
+| 3 (IR-349) | Create the `scalar` module and move all 11 runtime-owned items there from `src/exact/{boolean,division,ieee}.rs`; scalar, outcome, accounting, text: delete `integer`, `rational`, `decimal`, `comparison`, `numeric`, `text`, `accounting`, `outcome`; reduce `division`, `ieee` to the negotiators; drop the four direct dependencies; adapt `Value` and the rest to the shared scalars; the object-reference universe changes from `UniverseIdentity` to `UniverseId`, because the shared `Refusal::ForeignReference` carries `UniverseId` values and the equality code builds it from an `ObjectReference`; `verification/kani.rs` and `tools/runtime-gates/` repoint, and the proofs run against the shared `Integer` (Q-3), with no RT-local shadow type; every `#[non_exhaustive]` on the kept `scalar` enums is dropped and matches are exhaustive (Q-4), and interface-001's `compatibility.enums: non-exhaustive` statement is amended in this step to match | `rt::` scalar, outcome, execution-context, text paths to `filament_exact::`; manifest names the two crates; the Kani generator's `rt::Integer` and `rt::Outcome`; CG's wildcard and `unreachable!` arms over the shared enums removed | G; needs step 2, so IR-582; does not need IR-583 |
 | 4 | The `Value`-bearing set together: `composite`, `collection`, `equality`, `key`, `containment`, `reference`, `node`, `definition`, `quantity`, `unit`, `enumeration`; use FSV's compound-unit identity path described below; remove TC-033's local parser/round-trip tests; inspect the deletion under FR-012-AC-6 | the different-declaration use sites, the three serializable mirrors and paired CG changes: generated `WireNodeId` literals are resolved only by the checked-package producer's admitted-node table. RT holds shared identities in `filament_exact::Value` but constructs none in library code or test fixtures; CG constructs none. RT tests consume admitted package values | G; Q-5 answered |
 | 5 (IR-1009) | Needs the IR-583 interface, the usable IR-590 `no_std` evaluator, RT acceptance with `std` disabled on its governed `no_std` target for checked-input and generated-body evaluation, and IR-582 through step 2. Function application: add the dependency on the evaluation leaf (`Cargo.toml`, lock, and a `deny.toml` `allow-git` entry and licence exception for the leaf's repository), delete the 15 ported `expression` items and the `expression` file (vocabulary is already in `filament-semantic-value`); `ObjectEnvironment` to `ObjectClosure`; amend Group 3, spec first, as the accepted surface requires | the `PackageDeclarations`, `CheckedPackage` emitters repointed to the leaf, `Origin` and `Location` mirrors, and the emitted manifest names the leaf beside `filament-exact` and `filament-semantic-value` | G, including accepted `no_std` checked-input and generated-body use; needs IR-583, IR-590 and IR-582. IR-593's later default swap is not a prerequisite |
 | 6 (IR-349 cleanup; IR-1009 end state) | IR-349 closes imports, docs, `README` and matrix dispositions for steps 1 through 4. After step 5, IR-1009 removes the `exact` module and remaining `verification/kani.rs` imports, completes the final docs and matrix disposition, and verifies the empty residue list | none | IR-349 checks its changed scope with G; IR-1009 checks the full end state with G and L-1 to L-4 |
@@ -415,7 +412,7 @@ nodes. RT deletes the distinct `src/exact/composite.rs` `Value` enum, its
 `repr(u64)` layout choice, its entire `src/exact/equality.rs` evaluator and
 `plan_pairs`, and the RT membership walker in `src/exact/collection.rs`.
 RT consumes FSV's `CheckedEquality::evaluate` over `filament_exact::Value`;
-FSV's plan schedule calls `filament_exact::planned_equality_with_plan` and owns
+FSV calls the bounded kernel equality entry and owns
 the result-bearing evaluator. Collection formation and membership use kernel
 operations. Containment and enumeration construct and carry the same kernel
 values. No conversion layer, alias, old-`Value` re-export or second pair
@@ -445,13 +442,12 @@ For `ConvertedValue::Exact`, the method pairs the exact magnitude under the
 target's `UnitId` with the `IdentifiedUnit` for that same target. A non-exact
 result returns `HandoffRefusal::NotExact`; target identity failure returns
 `HandoffRefusal::Identity(IdentityRefusal)`. Neither refusal returns a
-quantity or identified unit. The handoff charges no meter: the completed
-conversion already charged target admission and result retention. FSV owns
+quantity or identified unit. The handoff preserves the admitted conversion and its storage ownership. FSV owns
 the method and its implementation under FR-124/TC-923; RT consumes the pair
 without a helper, adapter, second unit table or identity calculation.
 For QSpec TC-187 U25, `UnitScope::form` retains the returned `IdentifiedUnit`,
 `UnitScope::resolve(&quantity)` supplies the next conversion's source, and
-the second conversion returns exact `1 J`. FSV owns the conversion behavior, charge order
+the second conversion returns exact `1 J`. FSV owns the conversion behavior, semantic bounds
 and both U25 steps. Those owner checks remain authoritative; no second conversion rule is introduced.
 
 The semantic-node refusal vocabulary has no `Value` edge. It can leave first
@@ -486,7 +482,7 @@ Draft PR #95 (slice 1) against this layout, re-measured from its diff (47 files,
 | `src/exact/stop.rs` (56 lines): a private `Stop` and conversion trait | no: it is a copy of `filament_semantic_value::stop` (`Stop`, `outcome_from_stop`, `outcome_into_stop`, same three variants) | consume `filament-semantic-value` (step 2) |
 | `src/exact/reference.rs`: `ObjectReference` universe changed to `UniverseId`, `UniverseIdentity` deleted | yes: this is the reference-type change step 3 needs | keep it in step 3 and nothing more of the reference set |
 | `src/exact/boolean.rs` keeps the lazy connective | yes (kept, in `scalar`) | move to `scalar` |
-| dev-dependency on `filament-exact` with `test-support` | yes, for tests of kept code only | keep only if a kept test needs the charge log |
+| Former diagnostic-only dev dependency | historical | removed with cumulative admission controls; use bounded stop tests |
 | no CG change | no | paired CG PR |
 | spec edits (FR-275, interface-001, matrix) | partly | re-state against step 1 |
 | `Origin` and `Location`: left open | answered here: FSL defines two pairs (Routed gaps) | wait for FSL |
@@ -550,11 +546,8 @@ CG and RT value-bearing cutover (IR-882).
 ### Routed gaps
 
 To FSL (stated needs, not requests to copy): R-1 one `Origin`/`Location`/`FieldDeclaration` per name across
-`filament-exact` and `filament-semantic-value`; R-2 superseded by FSL FR-262's work-fuel-only call rule,
-with RT FR-273 correction owned by IR-512; R-3 decided above (retire RT's three extra
-`PackageCause` variants, then consume FSV directly); R-4 the injected denial
-single-shot and non-zero (FR-010-AC-6) and a bounded charge log, or the statement that the kernel's
-behaviour is the specification; R-5 Q-4 and Q-5 answered, with Q-5's RT/CG construction gap closed and the historical FSL ADR-012 discrepancy routed through FSL PR #1070; this audit does not assert a new prerequisite or its current PR state; R-6 whether QSL-358's function-application move (expected by FR-275 and interface-001) is still planned (answered by Q-1: the FSL evaluation leaf, IR-583 interface followed by IR-590 usable `no_std` implementation).
+`filament-exact` and `filament-semantic-value`; R-2 superseded by FR-273's bounded live storage and cancellation rule; R-3 decided above (retire RT's three extra
+`PackageCause` variants, then consume FSV directly); R-4 superseded by the typed cancellation and storage contract (FR-006, FR-010, FR-011); R-5 Q-4 and Q-5 answered, with Q-5's RT/CG construction gap closed and the historical FSL ADR-012 discrepancy routed through FSL PR #1070; this audit does not assert a new prerequisite or its current PR state; R-6 whether QSL-358's function-application move (expected by FR-275 and interface-001) is still planned (answered by Q-1: the FSL evaluation leaf, IR-583 interface followed by IR-590 usable `no_std` implementation).
 
 To CG: the paired PR for each of steps 3 to 5 (the table above); mirrors of `DeclarationCause`, `Origin` and
 `Location` follow the shared definitions (AD-003 identity and outcomes view).

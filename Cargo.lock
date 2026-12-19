@@ -120,14 +120,14 @@ version = "0.1.2"
 dependencies = [
  "filament-exact",
  "filament-semantic-value",
- "filament-specification-qualification",
  "fsv-failing-allocator",
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
  "proc-macro2",
  "proptest",
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "trybox",
 ]
 
 [[package]]
@@ -144,14 +144,14 @@ name = "filament-contract-runtime-footprint"
 version = "0.0.0"
 dependencies = [
  "filament-contract-runtime",
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
 ]
 
 [[package]]
 name = "filament-contract-runtime-gates"
 version = "0.1.0"
 dependencies = [
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
  "serde_json",
  "tempfile",
  "toml",
@@ -163,17 +163,17 @@ name = "filament-contract-runtime-kernel-api-check"
 version = "0.0.0"
 dependencies = [
  "filament-exact",
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
 ]
 
 [[package]]
 name = "filament-exact"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?rev=35894215325b3e02a33f96df194836219c3e19fd#35894215325b3e02a33f96df194836219c3e19fd"
+source = "git+https://github.com/agent-ix/filament-exact?branch=track%2Fbounded-exec#ce27d18f78cf4f6ffb5a36bca8aad9486f944881"
 dependencies = [
  "allocator-api2",
  "arrayvec",
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
  "num-bigint",
  "num-integer",
  "num-traits",
@@ -188,29 +188,20 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=c57d072c7628ab46d50c5753d0c0f5f7040ec674#c57d072c7628ab46d50c5753d0c0f5f7040ec674"
+source = "git+https://github.com/agent-ix/filament-semantic-value?branch=track%2Fbounded-exec#238903fb96fde0e64910c650ab2b438ac6d211f4"
 dependencies = [
  "filament-canonical",
  "filament-exact",
- "ix-trace-rs 0.1.3",
+ "ix-trace-rs",
  "thiserror",
  "triomphe",
  "trybox",
 ]
 
 [[package]]
-name = "filament-specification-qualification"
-version = "0.1.1"
-source = "git+https://github.com/agent-ix/filament-specification?rev=5686358a45d40b6330724d933edc943ab99cfb6e#5686358a45d40b6330724d933edc943ab99cfb6e"
-dependencies = [
- "ix-trace-rs 0.1.2",
- "serde_json",
-]
-
-[[package]]
 name = "fsv-failing-allocator"
 version = "0.0.0"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=c57d072c7628ab46d50c5753d0c0f5f7040ec674#c57d072c7628ab46d50c5753d0c0f5f7040ec674"
+source = "git+https://github.com/agent-ix/filament-semantic-value?branch=track%2Fbounded-exec#238903fb96fde0e64910c650ab2b438ac6d211f4"
 
 [[package]]
 name = "generic-array"
@@ -265,11 +256,6 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
-
-[[package]]
-name = "ix-trace-rs"
-version = "0.1.2"
-source = "git+https://github.com/agent-ix/ix-trace-rs?tag=v0.1.2#e29cc07f70394ff018884d12406c1e150bded5f4"
 
 [[package]]
 name = "ix-trace-rs"

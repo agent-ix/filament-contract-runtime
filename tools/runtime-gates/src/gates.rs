@@ -329,6 +329,8 @@ pub const FEATURE_SETS: &[FeatureSet] = &[
             "--features",
             "exact",
             "--test",
+            "exact_outcome_consumer",
+            "--test",
             "exact_outcomes",
             "--test",
             "exact_meter_state",

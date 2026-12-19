@@ -12,7 +12,7 @@ relationships:
 
 Check that the runtime with `exact` and without `std` builds for `thumbv7em-none-eabi` against
 `filament-exact` and `filament-semantic-value`, and that the default profile and its footprint measurement
-do not resolve either shared crate or transitive `quire-canonical` crates.
+do not resolve either shared crate or transitive `filament-canonical` crates.
 
 ## Test Procedure
 
@@ -27,7 +27,7 @@ do not resolve either shared crate or transitive `quire-canonical` crates.
    or toolchain channel, or select an unavailable compiler, and observe both fail.
 2. Run `make size`: after the build it lists the footprint graph with `cargo tree -p
    filament-contract-runtime-footprint --target thumbv7em-none-eabi` and fails when `filament-exact`,
-   `filament-semantic-value`, `quire-canonical` or `quire-canonical-derive` is in it; expect it to
+   `filament-semantic-value`, `filament-canonical` or `filament-canonical-derive` is in it; expect it to
    report that the graph holds no shared exact dependency (FR-275-AC-10). Enabling `exact` on the
    footprint dependency in a scratch copy makes that listing contain those crates.
 3. Run `make size`; expect `.text` plus `.rodata` inside NFR-001-AC-3's 500 byte to 4 KiB band and no

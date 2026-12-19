@@ -32,7 +32,7 @@ associated_types:
   - ProgramRefusalCode
 operations:
   - name: construct_monitor_program
-    inputs: [parts]
+    inputs: [parts, bounds, storage]
     output: Program
     semantics: move and validate the executable arenas without executing any entry
   - name: inspect_monitor_layout
@@ -56,15 +56,15 @@ invariants:
   - RT depends on neither IR nor FSL
   - no host callbacks, temporal formula reconstruction, mirror value types or second plan wire
   - source keys and exact values/types are the shared leaf types
-  - Rc sharing retains only immutable program data
+  - ValueArc sharing retains only immutable program data
 ```
 
 ## Operations
 
 ### construct_monitor_program
 
-`monitor::Program::try_new` consumes `ProgramParts`, checks executable integrity and
-returns `Rc<Program>`. Parts move into the single owner; temporary driver preparation
+`monitor::Program::try_new(parts, bounds: &Bounds, storage: &StorageBudget)` consumes `ProgramParts`, checks executable integrity and
+returns `ValueArc<Program>`. Parts move into the single owner; temporary driver preparation
 storage is not borrowed. The owner keeps the selection context, complete source keys,
 all supplied functions/expressions, shared declarations and exact premises. It runs no
 initializer, creates no monitor state and emits no event or verdict.
@@ -72,11 +72,13 @@ initializer, creates no monitor state and emits no event or verdict.
 | Param | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
 | parts | ProgramParts | 1..1 | |
+| bounds | Bounds | 1..1 | |
+| storage | StorageBudget | 1..1 | |
 
 Returns: Program[1..1]
 
-The Rust result is `Result<Rc<Program>, ProgramRefusal>`: failure takes the typed
-ProgramRefusal channel and returns no Program. The table describes the successful value.
+The Rust result is `Result<ValueArc<Program>, ProgramRefusal>`: failure takes the typed
+ProgramRefusal channel and returns no Program. The native conformance error retains the typed kernel Stop, including physical, value-limit and cancellation causes, and the supplied source diagnostic. Storage is admitted before growth and retained leases travel with the admitted Program. The table describes the successful value.
 
 The source-language reader and driver own semantic admission and independent selection.
 Construction checks arena addresses, duplicate source locations within their validated
@@ -85,6 +87,13 @@ the four entry signatures. It does not
 replace source admission or prove that generated bodies implement temporal meaning.
 Generic call/result conformance remains the shared value-admission boundary when the
 executor applies a function; this interface does not introduce a second type checker.
+
+Uniqueness and member-owner grouping use the kernel's bounded structural rank table
+over the original keys. Each index entry uses that table's rank, preserving structural
+identity equality for independently held equal keys. Flat occurrence path and member
+name comparisons poll the supplied cancellation handle during indexing, sorting,
+duplicate detection and lookup. The temporary rank tables and indexes release their
+storage on completion or refusal.
 
 The four entry roles are `init`, `on_event`, `on_watermark`, `on_gap` of QSpec FR-487
 at #595 (75508820b5003a342b2af8782dc400bdc9080403). They retain the actual source function keys. Compatible roles may resolve to
@@ -141,9 +150,10 @@ actual admitted producer expressions through the same representation; no callbac
 append opcode or temporal opcode supplies an absent capability.
 
 Construction returns a stable ProgramRefusalCode and the source key when available.
-A stopped shared membership walk retains its native EnvironmentFailure separately
-from ordinary type mismatch and validation scratch reservation failure. There is no
-promise to recover from arbitrary allocator exhaustion.
+A stopped shared membership walk retains its native `EnvironmentError` in
+`membership_failure`. RT-owned scratch, table and final shared-owner reservation or
+allocation failure retains its native Stop in `storage_failure`. Type mismatch retains
+its own category.
 
 ### inspect_monitor_layout
 
@@ -204,7 +214,7 @@ Returns: Expression[0..1]
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| interface-002-AC-1 | After construction consumes the preparation parts and one Rc owner drops, another owner retains the complete root key with nested operand keys, selection bytes, all four entry associations, literal bodies and shared nominal declarations. Invalid arena lookups return absent. No monitor execution credit is granted by this construction control. | Test (TC-209) |
+| interface-002-AC-1 | After construction consumes the preparation parts and one ValueArc owner drops, another owner retains the complete root key with nested operand keys, selection bytes, all four entry associations, literal bodies and shared nominal declarations. Invalid arena lookups return absent. No monitor execution credit is granted by this construction control. | Test (TC-209) |
 | interface-002-AC-2 | Missing, extra, optional, mistyped or misordered outer State fields (including final required Integer event_position), missing or mistyped on_gap, invalid counter width, a gap outside the declared width, negative uncertainty and a tick unit under another dimension yield the typed construction refusal before any entry executes; width64 with maximum gap u64::MAX remains representable. Activation capacity zero and a positive value above u64::MAX remain retained exactly, while a negative value refuses without a host-width truncation. | Test (TC-209) |
 | interface-002-AC-3 | Duplicate function keys and duplicate expression source locations in one validated execution context refuse `DuplicateKey`; invalid expression edges, direct expression cycles including unreachable arena nodes, and a reachable argument of another function refuse with their distinct typed codes. A finite shared neutral subexpression and distinct inline body paths under the same source node remain admissible; a 20,000-level shared inline arena validates on a 512 KiB native stack without recursive graph descent. | Test (TC-209) |
 | interface-002-AC-4 | Two compatible entry roles may reference the same retained function; construction does not add a distinct-function premise to FR-487. | Test (TC-209) |

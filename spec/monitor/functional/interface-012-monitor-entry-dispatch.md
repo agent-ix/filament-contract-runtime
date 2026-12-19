@@ -19,11 +19,11 @@ feature: exact
 associated_types: [Layout, Monitor, InputContext, Reading, Event, Watermark, MonitorStep, MonitorFailure]
 operations:
   - name: event
-    inputs: [monitor, event]
+    inputs: [monitor, event, cancel]
     output: MonitorStep
     semantics: compare the admitted association and atomically execute the selected event entry
   - name: watermark
-    inputs: [monitor, watermark]
+    inputs: [monitor, watermark, cancel]
     output: MonitorStep
     semantics: apply an admitted inclusive progress assertion without moving the reading baseline
   - name: poll
@@ -105,7 +105,7 @@ refusal and resource stop do not terminate it. Operating limits remain supplied
 at build, apply to required native input checking and selected entry work, and
 can be replaced atomically. No arbitrary allocator-OOM recovery is promised.
 
-An operating stop releases invocation scratch, leaves the event/watermark
+A resource or cancellation stop releases invocation scratch, leaves the event/watermark
 unconsumed and preserves canonical State, reading baseline and progress. The
 same machine may accept a later valid input without stale lexical/fold state;
 re-presenting the unconsumed input executes its transition once per attempt.
@@ -122,11 +122,15 @@ No new PlanId or Outcome/activation-status mirror is introduced.
 | watermark | operation |
 | poll | operation |
 
+Each event and watermark invocation receives the caller's `&Cancel`. The same handle reaches
+all selected execution and membership operations. Observed cancellation retains its original cause,
+commits no state or reading baseline and allows the unconsumed input to be retried with a fresh handle.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | interface-012-AC-1 | Changed package/clause/subject/occurrence/clock/counter/unit/width/profile/order or invalid required values refuse before entry execution, with state and reading/progress baselines unchanged. | Test |
 | interface-012-AC-2 | Baseline events use delta zero, later admitted readings use the declared modular width, and polls or valid inclusive watermarks never move that reading baseline; regressing or foreign progress cannot settle. | Test |
-| interface-012-AC-3 | A stopped event/watermark is unconsumed, preserves all committed state and allows same-machine lexical/fold re-entry; a source invariant terminates subsequent input and remains distinct from input/resource failures. | Test |
+| interface-012-AC-3 | A resource-stopped or cancelled event/watermark is unconsumed, preserves all committed state and allows same-machine lexical/fold re-entry; a source invariant terminates subsequent input and remains distinct from input/resource failures. | Test |
 | interface-012-AC-4 | A completed step returns original canonical Results with its retained program association after preparation drops, preserving foreign-plan qualification without a replacement identity or temporal verdict. | Test |
