@@ -30,6 +30,57 @@ fn body() -> Body {
 mod bounded;
 use bounded::{bounds, storage};
 
+#[trace("TC-194", "FR-273-AC-9", "FR-006-AC-3")]
+#[test]
+fn real_scheduler_allocation_failure_reclaims_the_owner_and_allows_retry() {
+    use filament_semantic_value::object_closure::ObjectClosure;
+    use std::{cell::Cell, rc::Rc};
+    let factory_calls = Rc::new(Cell::new(0));
+    let observed = Rc::clone(&factory_calls);
+    let mut input = declarations(false);
+    input.functions[0].body = Body::new(0, move |_| {
+        observed.set(observed.get() + 1);
+        let state = Rc::clone(&observed);
+        move |_: &Frame<'_, '_>, _: Option<Value>| {
+            assert!(state.get() > 0);
+            BodyStep::Return(Outcome::Completed(Value::Boolean(true)))
+        }
+    });
+    let limits = bounds();
+    let owner = storage();
+    let package = input
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &limits,
+            &owner,
+        )
+        .unwrap();
+    let objects = ObjectClosure::default();
+    for fail_after in [0, 1] {
+        arm(fail_after);
+        let result = package.call("identity", vec![], &objects, &limits, &owner);
+        let denied = disarm();
+        let result = result.unwrap();
+        let Outcome::Stopped(Stop::Physical(PhysicalStop::Allocation { requested_bytes })) =
+            result.outcome
+        else {
+            panic!("expected physical allocation stop");
+        };
+        assert_request(requested_bytes, denied);
+        assert_eq!(owner.live(), 0);
+        assert_eq!(factory_calls.get(), fail_after);
+    }
+    assert!(matches!(
+        package
+            .call("identity", vec![], &objects, &limits, &owner)
+            .unwrap()
+            .outcome,
+        Outcome::Completed(Value::Boolean(true))
+    ));
+    assert_eq!(owner.live(), 0);
+}
+
 fn declarations(parameter: bool) -> PackageDeclarations {
     PackageDeclarations {
         types: TypeEnvironment::default(),

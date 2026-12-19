@@ -49,7 +49,7 @@ pub enum CheckMode {
     Kernel,
 }
 
-/// The source of [`CheckedPackage::id`]: a monotonic counter stamped once per
+/// The source of the checked package identity: a monotonic counter stamped once per
 /// [`PackageDeclarations::check`] call. `thumbv7em-none-eabi` has
 /// compare-and-swap, so `AtomicUsize` is available at this crate's MSRV
 /// (1.98.1) on the governed target; `Ordering::Relaxed` is enough because the
@@ -106,6 +106,7 @@ impl Body {
     /// Declare a resumable body with a bounded auxiliary storage footprint.
     /// The concrete state allocation is included automatically. The factory
     /// and transitions must fit their declared extra storage.
+    #[implements("FR-273-AC-9")]
     pub fn new<S, F>(additional_bytes: u64, factory: F) -> Self
     where
         S: BodyState + 'static,
@@ -122,6 +123,7 @@ impl Body {
         }
     }
 
+    #[implements("FR-273-AC-2", "FR-273-AC-9")]
     fn start<'a>(
         &self,
         arguments: Vec<Value>,
@@ -165,6 +167,7 @@ fn allocation_bytes<T>(count: usize) -> Result<usize, Stop> {
 }
 
 /// Admit the actual live vector capacity before growing it.
+#[implements("FR-006-AC-3", "FR-273-AC-9")]
 fn push_admitted<T>(values: &mut Vec<T>, lease: &mut StorageLease, value: T) -> Result<(), Stop> {
     reserve_next(values, lease)?;
     values.push(value);
@@ -336,6 +339,7 @@ pub enum CheckCause {
 }
 
 impl From<TypeCheckError> for CheckCause {
+    #[implements("FR-273-AC-14")]
     fn from(error: TypeCheckError) -> Self {
         match error {
             TypeCheckError::Refused(refusal) => Self::IllTyped(refusal.cause),
@@ -360,6 +364,7 @@ impl PackageDeclarations {
     /// checking immediately, after any earlier semantic refusals, without
     /// allocating its diagnostic. Preparing ordinary diagnostics before that
     /// walk retains the existing allocation contract.
+    #[implements("FR-273-AC-1", "FR-273-AC-14")]
     pub fn check(
         self,
         mode: CheckMode,
@@ -486,7 +491,7 @@ pub struct CheckedExpression {
     result: ValueType,
     root: Body,
     /// The identity of the [`CheckedPackage`] this expression was checked
-    /// against ([`CheckedPackage::identity`], a monotonic id stamped at
+    /// against (a monotonic id stamped at
     /// [`PackageDeclarations::check`] time — see [`CheckedPackage`]'s own
     /// documentation) at [`CheckedPackage::check_expression`] time: it
     /// discriminates "checked against this package" from "checked against a
@@ -624,7 +629,7 @@ fn validate_arguments(
                     }
                 }
                 Value::Option(option) => {
-                    for child in option.payload() {
+                    if let Some(child) = option.payload() {
                         push_admitted(&mut pending, &mut lease, child)?;
                     }
                 }
@@ -734,6 +739,7 @@ pub fn plan_evaluation(
     validate_arguments(&expression.parameters, arguments, objects, bounds, storage)
 }
 
+#[implements("FR-278-AC-1")]
 fn checked_stop(cause: CheckedInvariantCause) -> Stop {
     Stop::Semantic(SemanticStop::Refused(Refusal::CheckedInvariant { cause }))
 }
@@ -783,7 +789,7 @@ impl CheckedPackage {
     /// This package's own identity: a monotonic id stamped once at
     /// [`PackageDeclarations::check`] time, used to bind a
     /// [`CheckedExpression`] to the package that checked it. See
-    /// [`CheckedPackage::id`]'s and [`CheckedExpression`]'s own documentation
+    /// [`CheckedExpression`]'s own documentation
     /// for why this is not derived from the package's address.
     fn identity(&self) -> usize {
         self.0.id
@@ -791,6 +797,7 @@ impl CheckedPackage {
 
     /// Check a standalone expression's parameters and result type against
     /// this package's [`TypeEnvironment`].
+    #[implements("FR-273-AC-14")]
     pub fn check_expression(
         &self,
         parameters: Vec<(String, ValueType)>,
@@ -896,7 +903,14 @@ impl CheckedPackage {
 
     /// Drive one transition at a time. The live stack's backing allocation and
     /// each active body state hold independent leases on the invocation owner.
-    #[implements("FR-273-AC-7", "FR-273-AC-9", "FR-273-AC-10", "FR-273-AC-11")]
+    #[implements(
+        "FR-273-AC-7",
+        "FR-273-AC-9",
+        "FR-273-AC-10",
+        "FR-273-AC-11",
+        "FR-010-AC-1",
+        "FR-010-AC-6"
+    )]
     fn run_bounded(
         &self,
         root: &Body,

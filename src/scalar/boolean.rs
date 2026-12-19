@@ -24,7 +24,13 @@ pub enum ShortCircuitConnective {
 /// Decide a short-circuiting connective whose right operand may stop.
 /// The shared invocation cancellation is polled before evaluating either
 /// result path. A stopped right operand is returned unchanged.
-#[implements("FR-011-AC-3", "FR-011-AC-8")]
+#[implements(
+    "FR-011-AC-3",
+    "FR-011-AC-8",
+    "FR-006-AC-4",
+    "FR-010-AC-1",
+    "FR-010-AC-6"
+)]
 pub fn evaluate_boolean_short_circuit(
     connective: ShortCircuitConnective,
     left: bool,
