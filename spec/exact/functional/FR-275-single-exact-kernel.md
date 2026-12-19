@@ -125,7 +125,7 @@ crates that the runtime consumes.
   untracked `make use-local` patch. The runtime records no version, commit or digest of
   either shared crate in its sources or specification.
 - **One copy.** `Cargo.lock` holds one entry each for `filament-exact` and `filament-semantic-value`;
-  `quire-canonical` and `quire-canonical-derive` enter transitively. Inspect the committed
+  `filament-canonical` and `filament-canonical-derive` enter transitively. Inspect the committed
   `Cargo.lock` for the shared-crate entries. `make deny` runs cargo-deny's source and licence
   policy checks and the released `quire check-lock Cargo.lock` coherence command. `deny.toml` admits their three
   own-repository Git sources plus the dev-only `ix-trace-rs` tooling source, and carries scoped
@@ -151,7 +151,7 @@ crates that the runtime consumes.
   which needs the target's atomic compare-and-swap; the runtime's only `no_std` target,
   `thumbv7em-none-eabi`, has it. The runtime's own `exact` source uses no `std`.
 - **Footprint.** The default profile resolves no `filament-exact`, `filament-semantic-value`,
-  `quire-canonical` or `quire-canonical-derive`: the `filament-contract-runtime-footprint`
+  `filament-canonical` or `filament-canonical-derive`: the `filament-contract-runtime-footprint`
   measurement crate depends on the runtime with `default-features = false`, so NFR-001's 500 byte
   floor, 4 KiB ceiling and panic-path check measure the same code as before and `make size` is the
   check. The kernel's size is outside that budget, as the `exact` feature always was.
@@ -176,11 +176,11 @@ crates that the runtime consumes.
 | FR-275-AC-2 | No module, alias or feature of the runtime keeps a removed kernel definition reachable; after the IR-882 value-bearing cutover, inspection finds no RT-defined second `Value`, `CheckedEquality` evaluator, pair walker or membership walker, `UnitId` resolver, `EnumShape` registry, `EffectiveId` registry, copy of `UnitTable`, `TypeEnvironment`, `EnumMemberIndex` or `EnumDeclaration`, conversion layer, adapter or old-`Value` re-export. Quantity, enum, reference and checked-equality paths use the FSV owners directly. | Inspection (TC-197) |
 | FR-275-AC-3 | `filament-exact` is an optional dependency of the runtime, enabled only by the `exact` feature. | Inspection (TC-197) |
 | FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories with `branch = "track/bounded-exec"` on this integration track and no `rev`, `tag`, `path` or committed `[patch]`. | Inspection (TC-197) |
-| FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `quire-canonical` and `quire-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
-| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `quire-canonical` own-repository Git sources and the dev-only `ix-trace-rs` first-party tooling source before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
+| FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `filament-canonical` and `filament-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
+| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `filament-canonical` own-repository Git sources and the dev-only `ix-trace-rs` first-party tooling source before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
 | FR-275-AC-8 | `make deny` reports cargo-deny's `source-not-allowed` error for the FSL Git repository, and exits non-zero, when a normal, build or dev dependency resolves from it; a licence failure alone does not satisfy this. | Test (TC-198) |
 | FR-275-AC-9 | With `exact` enabled and `std` disabled, the runtime builds for `thumbv7em-none-eabi`. The row `build-exact-no-std-msrv` builds it on the root `rust-toolchain.toml` compiler. | Test (TC-199, `make test-features` row `build-exact-no-std-msrv`) |
-| FR-275-AC-10 | The dependency graph of `filament-contract-runtime-footprint` for `thumbv7em-none-eabi` contains no `filament-exact`, `filament-semantic-value`, `quire-canonical` or `quire-canonical-derive`, and after AD-004 step 5 contains no evaluation leaf. | Test (TC-199) |
+| FR-275-AC-10 | The dependency graph of `filament-contract-runtime-footprint` for `thumbv7em-none-eabi` contains no `filament-exact`, `filament-semantic-value`, `filament-canonical` or `filament-canonical-derive`, and after AD-004 step 5 contains no evaluation leaf. | Test (TC-199) |
 | FR-275-AC-11 | `make size` measures linked `.text` plus `.rodata` inside NFR-001-AC-3's 500 byte to 4 KiB band. | Test (TC-199, `make size`) |
 | FR-275-AC-12 | The runtime has no test that compares its output with a second implementation of the kernel or that depends on a crate from the FSL Git repository. | Inspection (TC-197) |
 | FR-275-AC-13 | The runtime contains no file copied from the FSL repository and no port of FSL code, where a port is code that keeps the FSL authority's item names and order. The residue list is not an allowance: every item on it is a violation of this criterion, which stays unmet while the list is non-empty. The runtime-owned negotiators are not ports. | Inspection (TC-197) |

@@ -223,7 +223,7 @@ exact:
     - filament-contract-runtime -> filament-exact (normal, optional, enabled only by the exact feature)
     - filament-contract-runtime -> filament-semantic-value (normal, optional, enabled only by the exact feature)
     - filament-contract-runtime -> FSL evaluation leaf (target after IR-590 implementation passes RT no_std acceptance; not an IR-583-only deletion trigger)
-    - filament-semantic-value -> filament-exact and quire-canonical (own-repository Git dependencies)
+    - filament-semantic-value -> filament-exact and filament-canonical (own-repository Git dependencies)
     - filament-exact -> no filament-contract-runtime, filament-contract-codegen, filament-contract-ir or filament-spec-language crate (leaf)
     - filament-contract-codegen and generated oracles -> filament_exact and filament_semantic_value, by their own paths (no filament_contract_runtime::exact)
     - filament-contract-codegen -> filament-exact (normal; ADR-011 X-1)

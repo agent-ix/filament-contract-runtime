@@ -205,7 +205,7 @@ records the gap.
   architecture neither changes nor closes it.
 - Group 2, the shared crates' repository sources and source guard (Q-6, decided):
   `filament-exact` already uses its own repository. The dependency step adds the optional
-  own-repository `filament-semantic-value` edge and transitive `quire-canonical` graph, then
+  own-repository `filament-semantic-value` edge and transitive `filament-canonical` graph, then
   removes the FSL repository allow-list entry and the stale 14 name bans. FR-275 Dependency
   spelling, One copy, Guarded edges, AC-4, AC-7, AC-8 and AC-10, interface-001 AC-11 and AC-14,
   TC-197 through TC-199, the Rust `check_deny_source` binary (`make deny-mutations`), the footprint
@@ -298,7 +298,7 @@ FSL lane), so the end state names those repositories, not the FSL repository.
 | RT to `filament-exact` | normal, optional (`exact`), git `branch = "main"` on its own repository | declared on the `agent-ix/filament-exact` repository and used by `src/exact` | retained; one lock entry |
 | RT to `filament-semantic-value` | same, own repository | consumed by scalar stop handling and the expression implementation; one lock entry | retained shared owner |
 | RT to the evaluation leaf crate | same, own repository (Q-1: IR-583 interface, IR-590 implementation) | absent | added in step 5 after the usable `no_std` implementation passes RT target acceptance, with deletion of the `expression` items; one lock entry |
-| RT to `quire-canonical` | transitive, through `filament-semantic-value` (git, own repository, adds `sha2`, `ryu-js`, `serde`, `thiserror`) | resolved under `exact`; own-repository source and licence exceptions admitted | retained while semantic-value is consumed |
+| RT to `filament-canonical` | transitive, through `filament-semantic-value` (git, own repository, adds `sha2`, `ryu-js`, `serde`, `thiserror`) | resolved under `exact`; own-repository source and licence exceptions admitted | retained while semantic-value is consumed |
 | RT to the FSL repository | none | none: its `allow-git` entry and 14 name bans were removed in step 2; `unknown-git = "deny"` is the guard | none |
 | footprint crate to any of them | none | none | none (FR-275-AC-10, extended to every shared crate) |
 | RT to IR, CG | none | none | none |

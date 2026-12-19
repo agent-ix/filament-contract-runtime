@@ -17,7 +17,7 @@ dependency graph. The negative cases run in a scratch copy of the workspace that
 ## Test Procedure
 
 1. Read `deny.toml`; expect `unknown-git = "deny"`, own-repository `allow-git` entries for
-   `filament-exact`, `filament-semantic-value` and `quire-canonical`, plus the dev-only first-party
+   `filament-exact`, `filament-semantic-value` and `filament-canonical`, plus the dev-only first-party
    tooling source `ix-trace-rs`. After AD-004 step 5, admit the evaluation leaf's own
    repository if it uses Git. Never admit the FSL workspace Git source (FR-275-AC-7).
 2. Run `make deny` on the unmodified tree; expect success.
