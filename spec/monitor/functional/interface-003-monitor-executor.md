@@ -83,7 +83,7 @@ recovery is promised.
 
 Returns: Monitor[1..1]
 
-BuildPlan has exactly `program: Rc<Program>` and `budget: StepBudget`. StepBudget
+BuildPlan has exactly `program: ValueArc<Program>` and `budget: StepBudget`. StepBudget
 contains `work: u64`, `scalar: ValueLimits`, `stack_frames: usize`,
 `scratch_elements: usize`, `scratch_bytes: usize` and `retained_bytes: usize`.
 Zero is a real ceiling. Each invocation uses shared bounds containing the caller's actual
@@ -96,7 +96,9 @@ One continuation dispatch counts one discrete visit. A nontrivial conformance wa
 its shared supplied-membership events against the same remaining visit budget. Stack and scratch
 limits bound explicit continuations, operands and projection addresses. Invocation scratch and
 retained canonical storage use owner-local leases acquired before growth. Temporary leases release
-on rollback, and retained leases travel with committed state and release on replacement. The caller's
+on rollback, and retained leases cover committed State, progress and every outstanding
+returned MonitorStep. Their bytes release from the current retained owner on replacement
+of State/progress or drop of the step. The caller's
 handle is polled on entry and during interpreter, membership and collection traversal. Resource or
 cancellation stops leave input, baseline and State unchanged and allow retry with an admitted
 context. Semantic and invariant failures retain their terminal behavior.
@@ -137,7 +139,7 @@ Returns: Value[1..1]
 
 ### inspect_monitor_program
 
-`Monitor::program()` borrows its Rc owner. There is no live rebind method.
+`Monitor::program()` borrows its ValueArc owner. There is no live rebind method.
 
 | Param | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
@@ -157,9 +159,12 @@ Returns: StepBudget[1..1]
 
 ### replace_step_budget
 
-`Monitor::set_step_budget(budget, cancel: &Cancel)` prepares replacement scratch before changing any
-live field. An allocation failure leaves the old budget, state and owner intact.
-This is an operating-control change, not plan rebinding or source semantics repair.
+`Monitor::set_step_budget(budget, cancel: &Cancel)` prepares replacement scratch and
+re-admits the entire live retained total, including all outstanding returned
+`MonitorStep` leases, before changing any live field. A storage refusal, including a
+replacement ceiling below that total, leaves the old budget, state and owner intact.
+After a successful replacement, those leases remain linked to the replacement owner and
+release their bytes when the owning step drops, even if the monitor has already dropped.
 
 | Param | Type | Multiplicity | Constraints |
 | --- | --- | --- | --- |
@@ -188,4 +193,4 @@ The Rust method returns `Result<(), MonitorFailure>` and mutates only on success
 | interface-003-AC-1 | A retained admitted program builds after preparation drops, executes its actual initializer and keeps its complete canonical State and fixed owner. Two builds have independent state slots, consume no event and produce no obligation result. | Test |
 | interface-003-AC-2 | Zero or insufficient work, stack and scratch limits stop initialization through the resource channel and return no Monitor. A lazy If does not execute its unselected branch; a helper chain spends bounded explicit continuations without Rust recursion. | Test |
 | interface-003-AC-3 | A dynamically wrong function result or operand reaches the shared conformance boundary and returns its typed failure rather than a false property result. Native limit/storage failures preserve the resource channel; observed cancellation retains its cause and cancellation channel. The same invocation handle reaches conformance and scalar operations; cancellation after entry or a resource failure commits nothing and permits a successful retry. | Test |
-| interface-003-AC-4 | Replacing operating limits leaves the canonical State and fixed Program unchanged; a failed replacement reservation preserves the old limits. No compatibility default or live rebind is exposed. | Test |
+| interface-003-AC-4 | Replacing operating limits leaves the canonical State and fixed Program unchanged. Hold one or more returned MonitorStep values and replace the retained ceiling with a limit one byte below the total live retained State, progress and step bytes: refusal preserves the old limits and live reservations. Exact-fit replacement succeeds, leaves no spare retained bytes, and dropping a previously returned step releases its bytes under the replacement limit. A further step can use the reclaimed capacity. The step leases remain valid through monitor drop. No compatibility default or live rebind is exposed. | Test |

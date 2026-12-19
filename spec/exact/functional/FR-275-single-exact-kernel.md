@@ -128,11 +128,13 @@ crates that the runtime consumes.
   `filament-canonical` and `filament-canonical-derive` enter transitively. Inspect the committed
   `Cargo.lock` for the shared-crate entries. `make deny` runs cargo-deny's source and licence
   policy checks and the released `quire check-lock Cargo.lock` coherence command. `deny.toml` admits their three
-  own-repository Git sources plus the dev-only `ix-trace-rs` tooling source, and carries scoped
+  own-repository Git sources plus the compile-time first-party `ix-trace-rs` tooling source
+  (optional normal proc-macro dependency under `exact`, also a dev dependency; no
+  linked runtime implementation), and carries scoped
   licence exceptions for the four shared crates.
 - **Guarded edges.** No normal, build or dev dependency may resolve from the FSL workspace repository.
   `unknown-git = "deny"` rejects that repository because `allow-git` admits only those three
-  own-repository sources and the dev-only `ix-trace-rs` tooling source before AD-004 step 5;
+  own-repository sources and the compile-time `ix-trace-rs` tooling source before AD-004 step 5;
   the evaluation leaf's own repository may be admitted after that step. `make deny-mutations`
   adds FSL Git dependencies in scratch copies and
   requires cargo-deny's source-rejection diagnostic for normal, build and dev dependencies. A licence
@@ -177,7 +179,7 @@ crates that the runtime consumes.
 | FR-275-AC-3 | `filament-exact` is an optional dependency of the runtime, enabled only by the `exact` feature. | Inspection (TC-197) |
 | FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories with `branch = "track/bounded-exec"` on this integration track and no `rev`, `tag`, `path` or committed `[patch]`. | Inspection (TC-197) |
 | FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `filament-canonical` and `filament-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
-| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `filament-canonical` own-repository Git sources and the dev-only `ix-trace-rs` first-party tooling source before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
+| FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `filament-canonical` own-repository Git sources and the compile-time `ix-trace-rs` first-party tooling source (optional normal proc-macro edge under `exact` and dev edge, no linked runtime implementation) before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
 | FR-275-AC-8 | `make deny` reports cargo-deny's `source-not-allowed` error for the FSL Git repository, and exits non-zero, when a normal, build or dev dependency resolves from it; a licence failure alone does not satisfy this. | Test (TC-198) |
 | FR-275-AC-9 | With `exact` enabled and `std` disabled, the runtime builds for `thumbv7em-none-eabi`. The row `build-exact-no-std-msrv` builds it on the root `rust-toolchain.toml` compiler. | Test (TC-199, `make test-features` row `build-exact-no-std-msrv`) |
 | FR-275-AC-10 | The dependency graph of `filament-contract-runtime-footprint` for `thumbv7em-none-eabi` contains no `filament-exact`, `filament-semantic-value`, `filament-canonical` or `filament-canonical-derive`, and after AD-004 step 5 contains no evaluation leaf. | Test (TC-199) |

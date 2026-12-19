@@ -2,9 +2,10 @@
 //! Resolve only requested record declarations, retaining private slot addresses.
 
 use alloc::vec::Vec;
-use filament_exact::{Bounds, MemberOwner, Presence, StorageBudget};
+use filament_exact::{Bounds, MemberOwner, Presence, StorageBudget, StorageLease};
 use filament_semantic_value::declaration::CompositeShape;
 
+use super::program::{preparation_lease, preparation_vec};
 use super::{ExpressionId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code};
 
 pub(super) struct Fields {
@@ -16,6 +17,7 @@ fn refusal(parts: &ProgramParts, index: usize, code: Code) -> ProgramRefusal {
         code,
         node: parts.expressions.get(index).map(|node| node.key.clone()),
         membership_failure: None,
+        storage_failure: None,
     }
 }
 
@@ -24,17 +26,16 @@ impl Fields {
         parts: &ProgramParts,
         bounds: &Bounds,
         storage: &StorageBudget,
+        retained: &mut StorageLease,
     ) -> Result<Self, ProgramRefusal> {
-        let mut positions = Vec::new();
-        let mut requests = Vec::new();
-        positions
-            .try_reserve_exact(parts.expressions.len())
-            .map_err(|_| refusal(parts, 0, Code::Storage))?;
+        let mut positions = preparation_vec(parts.expressions.len(), retained, None)?;
         positions.resize(parts.expressions.len(), None);
-        requests
-            .try_reserve_exact(parts.expressions.len())
-            .map_err(|_| refusal(parts, 0, Code::Storage))?;
+        let mut scratch = preparation_lease(storage, None)?;
+        let mut requests = preparation_vec(parts.expressions.len(), &mut scratch, None)?;
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             if let Operation::RecordField { member, .. } = &node.operation {
                 requests.push((member, index));
             }
@@ -60,13 +61,18 @@ impl Fields {
             let CompositeShape::Record(fields) = declaration.shape() else {
                 return Err(refusal(parts, *index, Code::TypeMismatch));
             };
-            let mut ordered = Vec::new();
-            ordered
-                .try_reserve_exact(fields.len())
-                .map_err(|_| refusal(parts, *index, Code::Storage))?;
+            let source = parts.expressions.get(*index).map(|node| &node.key);
+            let mut group_scratch = preparation_lease(storage, source)?;
+            let mut ordered = preparation_vec(fields.len(), &mut group_scratch, source)?;
             ordered.extend(fields.iter().enumerate());
             ordered.sort_unstable_by(|left, right| left.1.name().cmp(right.1.name()));
             for (member, index) in group {
+                bounds.poll().map_err(|stop| {
+                    ProgramRefusal::stopped(
+                        stop,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?;
                 let found = ordered
                     .binary_search_by(|(_, field)| field.name().cmp(member.member()))
                     .map_err(|_| refusal(parts, *index, Code::InvalidReference))?;

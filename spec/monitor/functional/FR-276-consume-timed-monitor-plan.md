@@ -144,8 +144,11 @@ This is a planned consumer contract, not an implemented monitor.
 - The bound check SHALL read sequence lengths only, without interpreting entries, inferring which
   subformula is unbounded or settling an obligation; RT keeps no State store besides the
   canonical State value.
-- **Preparation and operating budgets.** The driver's preparation budget ends when it hands the
-  complete `ProgramParts` to `Program::try_new`, which SHALL take no budget parameter.
+- **Preparation and operating budgets.** The driver hands the complete, already owned
+  `ProgramParts` to `Program::try_new(parts, bounds, storage)`. RT SHALL use the
+  supplied `&Bounds` for cancellation and value admission and the supplied
+  `&StorageBudget` for its own temporary and retained allocation requests. Already admitted
+  parts move into the Program with their existing ownership.
 - `Program::try_new` SHALL perform only these walks, each iteratively and with the stated bound
   over the supplied parts (F functions, E expressions, D operand edges, B lexical bindings, S State
   fields, U buffers, T `ValueType` nodes across all checked types, C shared declarations, L total
@@ -154,25 +157,28 @@ This is a planned consumer contract, not an implemented monitor.
   | Walk | Bound | Reservation failure |
   | --- | --- | --- |
   | Layout premises, State fields and buffers, excluding the type checks below | O(S + U) | none allocated |
-  | Function-key uniqueness scratch | O(F log F) work, F elements | `ProgramRefusal` `Storage` |
-  | Fallible `TypeEnvironment::try_check_type` of the five Layout type bindings, then of each parameter, result and expression type | O((5 + F + E) x (T + C)) | `ProgramRefusal` `Membership` with the native reservation cause retained in `membership_failure` |
-  | Expression graph, ownership and cycle walk | O(E + D) work, E elements per scratch vector | `ProgramRefusal` `Storage` |
-  | `TypeEnvironment::admits` of each literal | O(L + T + C) | `ProgramRefusal` `Membership` with the native `EnvironmentFailure` retained |
-  | Bindings, fields and construction tables | O(F + E + B + S) | `ProgramRefusal` `Storage` |
+  | Function-key and expression-location uniqueness scratch | O(F log F + E log E) work, F and E elements | `ProgramRefusal` `Storage`, typed `storage_failure` |
+  | Fallible `TypeEnvironment::try_check_type` of the five Layout type bindings, then of each parameter, result and expression type | Shared owner's type-check walk; no RT duplicate type checker | `ProgramRefusal` `Membership` with `EnvironmentError::Stopped` in `membership_failure` |
+  | Expression graph, ownership and cycle walk | O(E + D) work, E elements each for colors and owners, explicit pending edges admitted before growth | `ProgramRefusal` `Storage`, typed `storage_failure` |
+  | `TypeEnvironment::admits` of each literal and shared type comparisons / declaration lookup | Shared owner's bounded traversal | `ProgramRefusal` `Membership` with the native `EnvironmentError` retained |
+  | Bindings, fields and construction tables, final immutable Program owner | Checked table lengths and shared declaration lengths, fixed owner layout | `ProgramRefusal` `Storage`, typed `storage_failure` |
 
-- `Program::try_new` SHALL reserve its own validation scratch fallibly, sized from these counts,
-  before use.
+- `Program::try_new` SHALL admit its own validation scratch and retained table allocations
+  before each allocation or growth. Temporary reservations release when the corresponding
+  storage drops; table and shared Program owner reservations remain live until the final
+  Program owner drops. Allocator requests SHALL be fallible, including the final owner.
 - `Program::try_new` SHALL make every type check, including the Layout bindings checked first,
   through filament-semantic-value's fallible check-type entry, and SHALL report its reservation failure
   as `ProgramRefusal` `Membership` with the native cause retained in `membership_failure`. A
   failure inside a walk owned by semantic-value (type check or literal membership) is `Membership`;
-  a failure of RT-owned scratch is `Storage`.
-  RT SHALL retain the native type-check error class and original request: semantic
-  `Refused(IllTyped)` keeps the existing `TypeMismatch` behavior, whereas `Allocation` and
-  `Capacity` remain distinct native failures with their original `StorageRequest` unit and
-  amount. RT MAY carry an allocation or capacity failure in the corresponding existing
-  `EnvironmentFailure` variant only by moving the original `StorageRequest` unchanged.
-  Literal membership retains its own `EnvironmentFailure`. Projecting native failure SHALL
+  a failure of RT-owned scratch or retained allocation is `Storage`.
+  RT SHALL retain the native type-check error class and original request. Semantic
+  `TypeCheckError::Refused(IllTyped)` keeps the existing `TypeMismatch` behavior.
+  `TypeCheckError::Stopped(stop)` is retained as `EnvironmentError::Stopped(stop)`;
+  `PhysicalStop::WorkspaceLimit`, `Allocation` and `Capacity` remain distinct, carrying
+  their original class, bound and requested amount where applicable. RT-owned storage
+  failures retain their original `Stop` in `storage_failure`. Literal membership retains
+  its own `EnvironmentError`. Projecting native failure SHALL
   allocate no new storage and perform no allocating clone, including of a source `NodeKey`.
   RT SHALL return no partially validated Program on failure.
   With allocation enabled, RT SHALL admit the same valid parts on retry after an allocator-denied attempt.
@@ -184,11 +190,21 @@ This is a planned consumer contract, not an implemented monitor.
   | --- | --- | --- |
   | `StepResource::Work` | `StepBudget.work` | Measured work minus one returns the stop with `limit`, `spent`, `requested`. |
   | `StepResource::Stack` | `StepBudget.stack_frames` | Measured depth minus one. |
-  | `StepResource::ScratchElements`, `ScratchBytes` | `StepBudget.scratch_elements`, `scratch_bytes` | Measured use minus one. |
-  | `StepResource::Scalar(kind)` | `StepBudget.scalar` counter of that kind | That counter's measured use minus one; the original `ScalarFailure` is retained. |
-  | Native membership resource stop | The same `StepBudget` work and scratch limits | `MonitorFailure.admission` holds the `SuppliedAdmissionError` and its arena beside the `StepResourceStop`. |
-  | `StepResource::Storage` | The allocator; `limit` is absent | A failing global allocator in a dedicated test binary refuses the next allocation. |
+  | `StepResource::ScratchElements` | `StepBudget.scratch_elements` | Measured element use minus one. |
+  | `PhysicalStop::WorkspaceLimit` | `StepBudget.scratch_bytes`, `retained_bytes` | Needed live bytes minus one; retain native class, bound and request. |
+  | `Stop::ValueLimit` | `StepBudget.scalar: ValueLimits` | One value exceeds the selected dimension's bound; an arithmetic stop retains its `ScalarFailure` and site. |
+  | Membership discrete visit limit | Remaining shared step budget | `MonitorFailure.admission` holds the `SuppliedAdmissionError::Limit` and arena alongside `StepResource::Work`. |
+  | Membership native stop | Invocation bounds and storage owner | `MonitorFailure.admission` holds `SuppliedAdmissionError::Stopped`, native Stop, arena and site; no synthetic discrete limit. |
+  | `Stop::Physical(PhysicalStop::Allocation)` or `Capacity` | Allocator or representable layout | Preserve the physical cause and request in the machine, scalar or membership failure channel. |
+  | `StepResource::Storage` | Discrete machine capacity or native path identity capacity | No configured limit; preserve native path-capacity request where present. |
+  | `Stop::Cancelled` | The shared invocation cancellation handle | `MonitorFailureCode::Cancelled`, preserve the native cause and available execution site. |
   | `path_capacity` | semantic-value's path-arena identifier space | Inspection that a native `PathArenaCapacity` reaches `MonitorFailure.path_capacity` with code `Resource`; the owner exercises exhaustion. |
+
+- Retained State, progress and outstanding returned `MonitorStep` values SHALL occupy
+  the same logical retained owner. A budget replacement SHALL re-admit their entire live total
+  against the replacement ceiling before committing it, preserve the former budget and
+  State on refusal, and release each returned step's bytes from the current retained
+  owner when that step drops.
 
 - A forced allocation failure SHALL be produced only by a failing global allocator installed in a
   dedicated integration test binary, with a documented `SAFETY` contract as in
@@ -227,16 +243,15 @@ This is a planned consumer contract, not an implemented monitor.
 | FR-276-AC-10 | With a per-step budget too small for one `on_event`, the call returns `StepResourceStop`, the monitor state is unchanged and the event unconsumed, and the same event under a sufficient budget then executes and gives the outcome it would have given; the result is distinct from a verdict, `Incomplete(LimitReached)`, `Failed(ReadingGapExceeded)` and `ExecutorInvariantFailure` (after which the monitor rejects input), and resource and cancellation stops preserve the reading baseline and release temporary storage for a successful retry with sufficient resources and an uncancelled handle. No test relies on recovery from an allocator out-of-memory. | Test |
 | FR-276-AC-11 | Build observes event_position 0 from init. With width 16 and maximum gap 100, the baseline event reading 65530 calls on_event(0) and leaves event_position 1; a watermark and poll leave it 1; reading 65500 faults through on_gap and leaves it 1; admitted reading 65510 calls on_event(10) and leaves it 2. The unwrapped exact Integer count is independent of tick time, and State keeps it after activations with no extra field. | Test |
 | FR-276-AC-12 | For a plan with one bounded buffer and activation capacity 2, take the plan of AC-2 (`once[0 ms, 10 ms] holds(p)`, 2 events/ms = 0.002 per tick, 1 MHz counter, uncertainty 0). FSL FR-251 sets the buffer capacity to `ceil(rate x R) + 1` with the retention `R = b + 1 + 2u = 10000 + 1 + 0 = 10001` ticks, so `ceil(0.002 x 10001) + 1 = ceil(20.002) + 1 = 21 + 1 = 22`; the `buffer` field then holds at most 22 + 1 = 23 elements, the one extra being the operator's summary cell (the formula's `+ 1` is separate slack and the cell is not counted in the capacity). Each case on a fresh monitor: an `on_event` returning 23 buffer elements (capacity 22 plus the summary cell) and 2 activations commits; one returning 24 elements, and one returning 3 activations, each return `MonitorFailure` code `Invariant` with `ExecutorInvariantCode::StateBound` at that entry's function site, commit nothing, and the next input returns code `Terminated`. An `init` returning 3 activations makes `build` return `MonitorFailure` code `Invariant` with `StateBound` at the `init` function site and no monitor. | Test |
-| FR-276-AC-13 | `Program::try_new` takes `ProgramParts`, `&Bounds` and `&StorageBudget`. In a dedicated `filament-integration` test binary with producer-admitted `ProgramParts`, whose failing global allocator refuses the first allocation inside `try_new` (the first Layout type check's worklist), construction returns `ProgramRefusal` code `Membership` with the native reservation cause and no Program; refusing the first RT-owned scratch reservation returns code `Storage`; refusing an allocation inside a literal's membership walk returns `Membership` with the native `EnvironmentFailure`. An expression arena nested 20,000 levels deep constructs on a 512 KiB native stack. For build and a step, one-over discrete step/stack/scratch limits return the stated StepResource with precise evidence; value and retained storage limits return their native typed Stop with the actual bound and needed information; an allocator denial retains its native physical allocation cause; source inspection shows `PathArenaCapacity` surfaced in `path_capacity`. | Test, Inspection |
-| FR-276-AC-14 | In the linked `filament-integration` consumer PR, using producer-admitted identities rather than RT-owned fixtures, actual allocator denials inside Layout, function parameter/result and expression type checks return `Membership` with the original native typed physical allocation stop, without allocating to construct the refusal or returning a Program; allocation-enabled retries admit the same valid parts. Semantic unknown-type and operator-ineligible controls retain the existing `TypeMismatch` behavior and validation precedence. RT-local identity-free private native-error projection controls preserve physical allocation versus capacity and actual request information, with no synthetic configured limit; in the integration binary, a separately denied RT-owned scratch reservation remains `Storage` and literal membership retains its `EnvironmentFailure`. The RT PR alone does not discharge the producer-admitted construction cells. | Test, Inspection |
+| FR-276-AC-13 | `Program::try_new` takes `ProgramParts`, `&Bounds` and `&StorageBudget`. In a dedicated `filament-integration` test binary with producer-admitted parts, refusing the first Layout type-check allocation returns `Membership` with the original native stop and no Program; refusing RT-owned scratch, retained table or final owner allocations returns `Storage` with `storage_failure`; denying literal membership allocation returns `Membership` with `EnvironmentError`. Exact-fit and one-byte-short preparation ceilings show admission before growth, cleanup on refusal, lease retention through shared owner clones and release on final drop. An arena nested 20,000 levels deep constructs on a 512 KiB native stack. For build and a step, one-over discrete work/stack/scratch-element limits retain StepResource evidence; native value, workspace and retained limits preserve Stop, actual bound, needed amount and available site. An allocator denial retains its physical allocation cause; inspection shows `PathArenaCapacity` surfaced in `path_capacity`. | Test, Inspection |
+| FR-276-AC-14 | In the linked `filament-integration` consumer PR, using producer-admitted identities rather than RT-owned fixtures, actual allocator denials inside Layout, function parameter/result and expression type checks return `Membership` with `EnvironmentError::Stopped(Stop::Physical(PhysicalStop::Allocation { .. }))` carrying the original request, without allocating to construct the refusal or returning a Program; allocation-enabled retries admit the same valid parts. Semantic unknown-type and operator-ineligible controls retain the existing `TypeMismatch` behavior and validation precedence. RT-local identity-free controls preserve workspace-limit, allocation and capacity classes and original request information; in the integration binary, separately denied RT-owned scratch and retained allocations remain `Storage` with their typed `storage_failure`, and literal membership retains its native `EnvironmentError`. The RT PR alone does not discharge the producer-admitted construction cells. | Test, Inspection |
 
 ## Dependencies
 
-- filament-semantic-value provides `TypeEnvironment::try_check_type`, whose `TypeCheckError`
-  distinguishes `Refused(IllTyped)`, `Allocation(StorageRequest)` and
-  `Capacity(StorageRequest)` (IR-1400). Its fallible worklist reservation is the owner boundary
-  consumed by RT FR-276-AC-13 and FR-276-AC-14; it is distinct from `EnvironmentFailure`
-  returned by literal membership.
+- filament-semantic-value provides bounded `TypeEnvironment::try_check_type`, whose
+  `TypeCheckError` distinguishes `Refused(IllTyped)` and `Stopped(Stop)`. Its fallible
+  worklist reservation is the owner boundary consumed by RT FR-276-AC-13 and FR-276-AC-14.
+  Literal membership retains its separate native `EnvironmentError`.
 - FSL ADR-026 MN-1 to MN-7 and FR-251 own the complete executable plan, temporal meaning,
   rounding and capacities; QSpec
   FR-160 owns uncertainty and QSpec FR-252 owns clock binding identity and admitted order.

@@ -4,7 +4,8 @@
 use alloc::vec::Vec;
 
 use filament_exact::{
-    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, Presence, StorageBudget, ValueType,
+    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, Presence, StorageBudget, StorageLease,
+    ValueType,
 };
 use filament_semantic_value::{
     declaration::{CompositeShape, TypeCheckError},
@@ -12,8 +13,8 @@ use filament_semantic_value::{
 };
 
 use super::program::{
-    Expression, ExpressionId, FunctionId, Operation, ProgramParts, ProgramRefusal,
-    ProgramRefusalCode as Code,
+    preparation_capacity, preparation_lease, preparation_vec, reserve_preparation, Expression,
+    ExpressionId, FunctionId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
 };
 
 fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
@@ -21,6 +22,7 @@ fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
         code,
         node: node.cloned(),
         membership_failure: None,
+        storage_failure: None,
     }
 }
 
@@ -37,10 +39,8 @@ pub(super) fn validate(
     storage: &StorageBudget,
 ) -> Result<(), ProgramRefusal> {
     validate_layout(parts, bounds, storage)?;
-    let mut functions = Vec::new();
-    functions
-        .try_reserve_exact(parts.functions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+    let mut function_scratch = preparation_lease(storage, None)?;
+    let mut functions = preparation_vec(parts.functions.len(), &mut function_scratch, None)?;
     functions.extend(parts.functions.iter().map(|function| &function.key));
     functions.sort_unstable();
     for pair in functions.windows(2) {
@@ -50,6 +50,8 @@ pub(super) fn validate(
             }
         }
     }
+    drop(functions);
+    drop(function_scratch);
     for function in &parts.functions {
         for value_type in function.parameters.iter().chain([&function.result]) {
             parts
@@ -342,11 +344,9 @@ pub(super) fn validate(
             }
         }
     }
-    let owners = validate_expression_graph(parts)?;
-    let mut expressions = Vec::new();
-    expressions
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+    let (owners, _owner_scratch) = validate_expression_graph(parts, bounds, storage)?;
+    let mut expression_scratch = preparation_lease(storage, None)?;
+    let mut expressions = preparation_vec(parts.expressions.len(), &mut expression_scratch, None)?;
     expressions.extend(
         parts
             .expressions
@@ -759,31 +759,55 @@ fn operands(
     Ok(())
 }
 
-fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, ProgramRefusal> {
-    let mut colors = Vec::new();
-    colors
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+fn validate_expression_graph(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(Vec<BindingOwner>, StorageLease), ProgramRefusal> {
+    let mut color_scratch = preparation_lease(storage, None)?;
+    let mut colors = preparation_vec(parts.expressions.len(), &mut color_scratch, None)?;
     colors.resize(parts.expressions.len(), 0_u8);
-    let mut owners = Vec::new();
-    owners
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+    let mut owner_scratch = preparation_lease(storage, None)?;
+    let mut owners = preparation_vec(parts.expressions.len(), &mut owner_scratch, None)?;
     owners.resize(parts.expressions.len(), BindingOwner::NONE);
+    let mut pending_scratch = preparation_lease(storage, None)?;
     let mut pending = Vec::new();
+    let push = |pending: &mut Vec<_>, lease: &mut StorageLease, item, node: Option<&NodeKey>| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, node))?;
+        if pending.len() == pending.capacity() {
+            let capacity = pending
+                .capacity()
+                .max(1)
+                .checked_mul(2)
+                .ok_or_else(|| preparation_capacity(node))?;
+            reserve_preparation(pending, lease, capacity, node)?;
+        }
+        pending.push(item);
+        Ok::<(), ProgramRefusal>(())
+    };
     for root in 0..parts.expressions.len() {
+        bounds.poll().map_err(|stop| {
+            ProgramRefusal::stopped(stop, parts.expressions.get(root).map(|node| &node.key))
+        })?;
         if colors.get(root) == Some(&2) {
             continue;
         }
-        pending
-            .try_reserve(1)
-            .map_err(|_| refusal(Code::Storage, None))?;
-        pending.push((ExpressionId(root), false));
+        push(
+            &mut pending,
+            &mut pending_scratch,
+            (ExpressionId(root), false),
+            parts.expressions.get(root).map(|node| &node.key),
+        )?;
         while let Some((id, leaving)) = pending.pop() {
             let value = parts
                 .expressions
                 .get(id.0)
                 .ok_or_else(|| refusal(Code::InvalidReference, None))?;
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
             if leaving {
                 let mut binding = match &value.operation {
                     Operation::Argument { function, .. } => BindingOwner::one(*function, false),
@@ -801,6 +825,9 @@ fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, 
                     _ => BindingOwner::NONE,
                 };
                 operands(value, |child| {
+                    bounds
+                        .poll()
+                        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
                     let owner = owners
                         .get(child.0)
                         .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
@@ -825,20 +852,23 @@ fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, 
                 return Err(refusal(Code::ExpressionCycle, Some(&value.key)));
             }
             *color = 1;
-            pending
-                .try_reserve(1)
-                .map_err(|_| refusal(Code::Storage, Some(&value.key)))?;
-            pending.push((id, true));
+            push(
+                &mut pending,
+                &mut pending_scratch,
+                (id, true),
+                Some(&value.key),
+            )?;
             operands(value, |child| {
-                pending
-                    .try_reserve(1)
-                    .map_err(|_| refusal(Code::Storage, Some(&value.key)))?;
-                pending.push((child, false));
-                Ok(())
+                push(
+                    &mut pending,
+                    &mut pending_scratch,
+                    (child, false),
+                    Some(&value.key),
+                )
             })?;
         }
     }
-    Ok(owners)
+    Ok((owners, owner_scratch))
 }
 
 #[cfg(test)]

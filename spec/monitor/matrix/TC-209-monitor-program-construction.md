@@ -56,7 +56,7 @@ shapes test construction storage; they do not claim an emitted temporal plan or
 FR-487 activation/result schema.
 
 1. Move owned function/expression arenas and the shared declaration/unit environment
-   into Program, drop preparation storage and one Rc owner, then inspect the surviving
+   into Program, drop preparation storage and one ValueArc owner, then inspect the surviving
    owner. Check the complete nested root key, selection bytes, every entry association,
    function signature/body location, literal State/Results contents and declarations.
    Invalid lookups return absent.

@@ -78,7 +78,7 @@ fn representations(value: &Value, expected: &[(i64, u32)]) {
 }
 
 #[test]
-#[trace("FR-008-AC-11", "FR-008-AC-12")]
+#[trace("FR-008-AC-11")]
 fn retained_decimal_representations_and_equality_follow_each_collection_kind() {
     for (kind, expected, equal) in [
         (

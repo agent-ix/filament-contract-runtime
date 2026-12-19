@@ -9,7 +9,7 @@ use filament_contract_runtime::exact::{
 };
 use filament_exact::{
     CollectionKind, CollectionType, FloatType, IeeeWidth, IllTypedCause, Needed, Outcome,
-    PhysicalStop, Stop, Value, ValueType,
+    PhysicalStop, Stop, StorageClass, Value, ValueType,
 };
 use filament_semantic_value::declaration::{TypeCheckError, TypeEnvironment};
 use fsv_failing_allocator::{arm, disarm, FailingAllocator};
@@ -225,6 +225,16 @@ fn exact_native_projection_retains_class_unit_and_amount() {
         }),
         Stop::Physical(PhysicalStop::Capacity {
             requested: Needed::Unrepresentable,
+        }),
+        Stop::Physical(PhysicalStop::WorkspaceLimit {
+            class: StorageClass::Workspace,
+            bound: 17,
+            requested: Needed::Exact(18),
+        }),
+        Stop::Physical(PhysicalStop::WorkspaceLimit {
+            class: StorageClass::Pending,
+            bound: 17,
+            requested: Needed::AtLeast(23),
         }),
     ] {
         let error = TypeCheckError::Stopped(stop);

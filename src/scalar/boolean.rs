@@ -22,11 +22,12 @@ pub enum ShortCircuitConnective {
 }
 
 /// Decide a short-circuiting connective whose right operand may stop.
-/// The shared invocation cancellation is polled before evaluating either
-/// result path. A stopped right operand is returned unchanged.
+/// The kernel admits the completed left operand before selecting or evaluating
+/// a right operand. A stopped right operand is returned unchanged.
 #[implements(
     "FR-011-AC-3",
     "FR-011-AC-8",
+    "FR-006-AC-3",
     "FR-006-AC-4",
     "FR-010-AC-1",
     "FR-010-AC-6"
@@ -38,9 +39,10 @@ pub fn evaluate_boolean_short_circuit(
     bounds: &Bounds,
     _storage: &StorageBudget,
 ) -> Outcome<bool> {
-    if let Err(stop) = bounds.poll() {
-        return Outcome::Stopped(stop);
-    }
+    let left = match evaluate_boolean(BooleanConnective::And(left, true), bounds) {
+        Outcome::Completed(left) => left,
+        Outcome::Stopped(stop) => return Outcome::Stopped(stop),
+    };
     let decided = match connective {
         ShortCircuitConnective::And if !left => Some(false),
         ShortCircuitConnective::Or if left => Some(true),

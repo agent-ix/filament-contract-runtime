@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The single retained executable representation, independent of compiler storage.
 
-use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
-use core::fmt;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::{alloc::Layout as AllocationLayout, fmt, sync::atomic::AtomicUsize};
 
 use filament_exact::{
-    Bounds, MemberId, NodeKey, OrderingOperator, Rational, Stop, StorageBudget, Value, ValueType,
-    VariantId,
+    Bounds, MemberId, Needed, NodeKey, OrderingOperator, PhysicalStop, Rational, Stop,
+    StorageBudget, StorageLease, Value, ValueArc, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{CheckedEquality, EnvironmentError, TypeEnvironment};
+use ix_trace_rs::implements;
 
 /// An address in the owned expression arena, never a source identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -375,7 +376,7 @@ pub enum ProgramRefusalCode {
     ExpressionCycle,
     /// A lexical binding is absent, duplicate, sparse or foreign to its function.
     InvalidBinding,
-    /// Validation scratch could not be reserved.
+    /// Runtime-owned validation or retained program storage could not be reserved.
     Storage,
     /// A shared type or value-membership walk stopped; its native cause is retained.
     Membership,
@@ -390,6 +391,8 @@ pub struct ProgramRefusal {
     pub node: Option<NodeKey>,
     /// Native shared membership failure, including a typed kernel stop.
     pub membership_failure: Option<EnvironmentError>,
+    /// Native failure of runtime-owned preparation storage.
+    pub storage_failure: Option<Stop>,
 }
 
 impl ProgramRefusal {
@@ -398,6 +401,16 @@ impl ProgramRefusal {
             code: ProgramRefusalCode::Membership,
             node: node.cloned(),
             membership_failure: Some(EnvironmentError::Stopped(stop)),
+            storage_failure: None,
+        }
+    }
+
+    pub(super) fn storage_stop(stop: Stop, node: Option<&NodeKey>) -> Self {
+        Self {
+            code: ProgramRefusalCode::Storage,
+            node: node.cloned(),
+            membership_failure: None,
+            storage_failure: Some(stop),
         }
     }
 }
@@ -416,32 +429,251 @@ pub struct Program {
     pub(super) bindings: super::bindings::Bindings,
     pub(super) fields: super::fields::Fields,
     pub(super) construction: super::construction::Construction,
+    _storage: StorageLease,
+}
+
+pub(super) fn preparation_capacity(node: Option<&NodeKey>) -> ProgramRefusal {
+    ProgramRefusal::storage_stop(
+        Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        }),
+        node,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filament_exact::StorageClass;
+    use ix_trace_rs::trace;
+
+    #[trace("TC-200", "FR-276-AC-13", "FR-276-AC-14")]
+    #[test]
+    fn program_preparation_admits_table_growth_and_reclaims_lease() {
+        let short = StorageBudget::new(StorageClass::Workspace, 15);
+        let mut short_lease = preparation_lease(&short, None).unwrap();
+        let refusal = preparation_vec::<u64>(2, &mut short_lease, None).unwrap_err();
+        assert_eq!(
+            refusal.storage_failure,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 15,
+                requested: Needed::Exact(16),
+            }))
+        );
+        assert_eq!(short.live(), 0);
+        let storage = StorageBudget::new(StorageClass::Workspace, 16);
+        let mut lease = preparation_lease(&storage, None).unwrap();
+        let mut table = preparation_vec::<u64>(1, &mut lease, None).unwrap();
+        table.push(1);
+        assert_eq!(storage.live(), 8);
+        let refusal = reserve_preparation(&mut table, &mut lease, 3, None).unwrap_err();
+        assert_eq!(refusal.code, ProgramRefusalCode::Storage);
+        assert_eq!(
+            refusal.storage_failure,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 16,
+                requested: Needed::Exact(24),
+            }))
+        );
+        assert_eq!(storage.live(), 8);
+        assert_eq!(table, [1]);
+        reserve_preparation(&mut table, &mut lease, 2, None).unwrap();
+        table.push(2);
+        assert_eq!(storage.live(), 16);
+        drop(table);
+        drop(lease);
+        assert_eq!(storage.live(), 0);
+        assert!(storage.reserve(16).is_ok());
+    }
+
+    #[trace("TC-200", "FR-276-AC-13")]
+    #[test]
+    fn prepared_owner_admits_shared_allocation_and_releases_on_final_drop() {
+        type Fixture = (Vec<u64>, StorageLease);
+        let owner_bytes = prepared_owner_bytes::<Fixture>().unwrap();
+        let required = u64::try_from(owner_bytes).unwrap().checked_add(16).unwrap();
+        let too_small =
+            StorageBudget::new(StorageClass::Workspace, required.checked_sub(1).unwrap());
+        let mut lease = preparation_lease(&too_small, None).unwrap();
+        let table = preparation_vec::<u64>(2, &mut lease, None).unwrap();
+        let refusal = prepared_owner(lease, |lease| (table, lease)).unwrap_err();
+        assert_eq!(
+            refusal.storage_failure,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: too_small.bound(),
+                requested: Needed::Exact(required),
+            }))
+        );
+        assert_eq!(too_small.live(), 0);
+        let exact = StorageBudget::new(StorageClass::Workspace, required);
+        let mut lease = preparation_lease(&exact, None).unwrap();
+        let table = preparation_vec::<u64>(2, &mut lease, None).unwrap();
+        let owner = prepared_owner(lease, |lease| (table, lease)).unwrap();
+        let retained = owner.clone();
+        drop(owner);
+        assert_eq!(exact.live(), required);
+        drop(retained);
+        assert_eq!(exact.live(), 0);
+    }
+
+    #[trace("TC-200", "FR-276-AC-14")]
+    #[test]
+    fn program_preparation_capacity_is_distinct_from_budget_refusal() {
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let mut lease = preparation_lease(&storage, None).unwrap();
+        let refusal = preparation_vec::<u64>(usize::MAX, &mut lease, None).unwrap_err();
+        assert_eq!(refusal.code, ProgramRefusalCode::Storage);
+        assert_eq!(
+            refusal.storage_failure,
+            Some(Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::from_size((usize::MAX as u128).saturating_mul(8)),
+            }))
+        );
+        assert_eq!(lease.bytes(), 0);
+        assert_eq!(storage.live(), 0);
+        let refusal = preparation_allocation(24, None);
+        assert_eq!(
+            refusal.storage_failure,
+            Some(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 24
+            }))
+        );
+    }
+}
+
+pub(super) fn preparation_lease(
+    storage: &StorageBudget,
+    node: Option<&NodeKey>,
+) -> Result<StorageLease, ProgramRefusal> {
+    storage
+        .reserve(0)
+        .map_err(|stop| ProgramRefusal::storage_stop(stop, node))
+}
+
+fn extend_preparation_lease(
+    lease: &mut StorageLease,
+    bytes: usize,
+    node: Option<&NodeKey>,
+) -> Result<(), ProgramRefusal> {
+    let total = u64::try_from(bytes)
+        .ok()
+        .and_then(|bytes| lease.bytes().checked_add(bytes))
+        .ok_or_else(|| preparation_capacity(node))?;
+    lease
+        .resize(total)
+        .map_err(|stop| ProgramRefusal::storage_stop(stop, node))
+}
+
+fn preparation_allocation(bytes: usize, node: Option<&NodeKey>) -> ProgramRefusal {
+    ProgramRefusal::storage_stop(
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        }),
+        node,
+    )
+}
+
+/// Reserve the full representable vector allocation before asking the allocator.
+/// Each lease covers either the retained tables or one temporary validation table.
+pub(super) fn reserve_preparation<T>(
+    values: &mut Vec<T>,
+    lease: &mut StorageLease,
+    capacity: usize,
+    node: Option<&NodeKey>,
+) -> Result<(), ProgramRefusal> {
+    if capacity <= values.capacity() {
+        return Ok(());
+    }
+    let layout = AllocationLayout::array::<T>(capacity).map_err(|_| {
+        ProgramRefusal::storage_stop(
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::from_size(
+                    (capacity as u128).saturating_mul(core::mem::size_of::<T>() as u128),
+                ),
+            }),
+            node,
+        )
+    })?;
+    let old = lease.bytes();
+    let previous =
+        AllocationLayout::array::<T>(values.capacity()).map_err(|_| preparation_capacity(node))?;
+    let added = layout
+        .size()
+        .checked_sub(previous.size())
+        .ok_or_else(|| preparation_capacity(node))?;
+    extend_preparation_lease(lease, added, node)?;
+    let additional = capacity
+        .checked_sub(values.len())
+        .ok_or_else(|| preparation_capacity(node))?;
+    if values.try_reserve_exact(additional).is_err() {
+        lease
+            .resize(old)
+            .map_err(|stop| ProgramRefusal::storage_stop(stop, node))?;
+        return Err(preparation_allocation(layout.size(), node));
+    }
+    Ok(())
+}
+
+pub(super) fn preparation_vec<T>(
+    count: usize,
+    lease: &mut StorageLease,
+    node: Option<&NodeKey>,
+) -> Result<Vec<T>, ProgramRefusal> {
+    let mut values = Vec::new();
+    reserve_preparation(&mut values, lease, count, node)?;
+    Ok(values)
+}
+
+fn prepared_owner_bytes<T>() -> Result<usize, ProgramRefusal> {
+    let (layout, _) = AllocationLayout::new::<AtomicUsize>()
+        .extend(AllocationLayout::new::<T>())
+        .map_err(|_| preparation_capacity(None))?;
+    Ok(layout.pad_to_align().size())
+}
+
+fn prepared_owner<T>(
+    mut lease: StorageLease,
+    retain: impl FnOnce(StorageLease) -> T,
+) -> Result<ValueArc<T>, ProgramRefusal> {
+    let bytes = prepared_owner_bytes::<T>()?;
+    extend_preparation_lease(&mut lease, bytes, None)?;
+    ValueArc::try_new(retain(lease)).map_err(|_| preparation_allocation(bytes, None))
 }
 
 impl Program {
     /// Check the closed executable representation and retain its complete owner.
     ///
     /// Source selection and temporal admission belong to the compiler. This
-    /// checks executable integrity, without running any entry. It does not
-    /// promise recovery from arbitrary allocator exhaustion.
+    /// checks executable integrity without running any entry. The supplied
+    /// storage owner covers validation scratch and the newly owned tables.
+    #[implements("FR-276-AC-13", "FR-276-AC-14")]
     pub fn try_new(
         parts: ProgramParts,
         bounds: &Bounds,
         storage: &StorageBudget,
-    ) -> Result<Rc<Self>, ProgramRefusal> {
+    ) -> Result<ValueArc<Self>, ProgramRefusal> {
         bounds
             .poll()
             .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
         super::validation::validate(&parts, bounds, storage)?;
-        let bindings = super::bindings::Bindings::prepare(&parts)?;
-        let fields = super::fields::Fields::prepare(&parts, bounds, storage)?;
-        let construction = super::construction::Construction::prepare(&parts, bounds, storage)?;
-        Ok(Rc::new(Self {
+        let mut retained = preparation_lease(storage, None)?;
+        let bindings = super::bindings::Bindings::prepare(&parts, bounds, storage, &mut retained)?;
+        let fields = super::fields::Fields::prepare(&parts, bounds, storage, &mut retained)?;
+        let construction =
+            super::construction::Construction::prepare(&parts, bounds, storage, &mut retained)?;
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+        prepared_owner(retained, |retained| Self {
             parts,
             bindings,
             fields,
             construction,
-        }))
+            _storage: retained,
+        })
     }
 
     /// Inspect the exact retained selection and root premises.

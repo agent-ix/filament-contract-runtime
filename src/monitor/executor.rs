@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Monitor ownership and initializer execution. Entry dispatch shares the same machine.
 
-use alloc::{boxed::Box, rc::Rc};
+use alloc::boxed::Box;
 use core::fmt;
 
-use filament_exact::{
-    Bounds, Cancel, FieldValue, NodeKey, Stop, StorageBudget, StorageClass, StorageLease, Value,
-};
+use filament_exact::{Bounds, Cancel, FieldValue, NodeKey, Stop, StorageBudget, Value, ValueArc};
 use filament_semantic_value::supplied_membership::{
     MembershipPathArena, PathArenaCapacity, SuppliedAdmissionError,
 };
 use ix_trace_rs::implements;
 
-use super::{vm, ExpressionId, FunctionId, Program, StepBudget, StepResourceStop};
+use super::{
+    budget::{RetainedLease, RetainedStorage},
+    vm, ExpressionId, FunctionId, Program, StepBudget, StepResourceStop,
+};
 
 /// Immutable admitted program and explicit operating budget for one fresh monitor.
 pub struct BuildPlan {
     /// The one retained executable owner, independent of driver preparation.
-    pub program: Rc<Program>,
+    pub program: ValueArc<Program>,
     /// Operating limits, without changing any semantic plan premise.
     pub budget: StepBudget,
 }
@@ -71,7 +72,7 @@ pub struct ExecutorInvariantFailure {
     pub code: ExecutorInvariantCode,
     /// Address within the retained owner; it is not a semantic identity.
     pub site: ExecutionSite,
-    program: Rc<Program>,
+    program: ValueArc<Program>,
 }
 
 impl ExecutorInvariantFailure {
@@ -98,7 +99,7 @@ pub struct AdmissionFailure {
     pub failure: SuppliedAdmissionError,
     /// The original arena; no diagnostic path is flattened into a string.
     pub arena: MembershipPathArena,
-    program: Rc<Program>,
+    program: ValueArc<Program>,
 }
 
 impl AdmissionFailure {
@@ -125,7 +126,7 @@ pub struct ScalarFailure {
     pub site: ExecutionSite,
     /// Original typed stop.
     pub stop: Stop,
-    program: Rc<Program>,
+    program: ValueArc<Program>,
 }
 
 impl ScalarFailure {
@@ -194,13 +195,13 @@ impl core::error::Error for MonitorFailure {}
 /// Canonical values are immutable; cloning their Arc-backed record does not
 /// create shared mutable monitor state. Each build owns its own replacement slot.
 pub struct Monitor {
-    pub(super) program: Rc<Program>,
+    pub(super) program: ValueArc<Program>,
     pub(super) state: Value,
     pub(super) budget: StepBudget,
     pub(super) machine: vm::Machine,
-    pub(super) retained: StorageBudget,
-    pub(super) state_lease: StorageLease,
-    pub(super) progress_lease: Option<StorageLease>,
+    pub(super) retained: RetainedStorage,
+    pub(super) state_lease: RetainedLease,
+    pub(super) progress_lease: Option<RetainedLease>,
     pub(super) baseline: Option<u64>,
     pub(super) progress: Option<filament_exact::Integer>,
     pub(super) terminated: bool,
@@ -212,7 +213,7 @@ impl Monitor {
         &self.state
     }
     /// Borrow this monitor's fixed program owner; no live rebind exists.
-    pub fn program(&self) -> &Rc<Program> {
+    pub fn program(&self) -> &ValueArc<Program> {
         &self.program
     }
     /// The explicitly selected operating limits.
@@ -234,18 +235,22 @@ impl Monitor {
         let workspace = machine
             .workspace()
             .map_err(|stop| build_failure(&self.program, stop.into()))?;
-        let retained = retained_budget(budget);
-        let state_lease = retain_value(&self.state, &bounds, &workspace.storage, &retained)
-            .map_err(|failure| build_failure(&self.program, failure))?;
-        let progress_lease = self
-            .progress
-            .as_ref()
-            .map(|progress| retain_progress(progress, &bounds, &retained))
-            .transpose()
-            .map_err(|failure| build_failure(&self.program, failure))?;
-        self.retained = retained;
-        self.state_lease = state_lease;
-        self.progress_lease = progress_lease;
+        // Validate unchanged retained values against new semantic constraints,
+        // then atomically move the entire live aggregate to the new ceiling.
+        // Outstanding MonitorStep leases remain linked to the same owner.
+        self.state
+            .checked_retained_bytes(&bounds, &workspace.storage)
+            .map_err(|stop| build_failure(&self.program, stop.into()))?;
+        if let Some(progress) = &self.progress {
+            progress_bytes(progress, &bounds)
+                .map_err(|failure| build_failure(&self.program, failure))?;
+        }
+        bounds
+            .poll()
+            .map_err(|stop| build_failure(&self.program, stop.into()))?;
+        self.retained
+            .replace_bound(filament_exact::length_amount(budget.retained_bytes))
+            .map_err(|stop| build_failure(&self.program, stop.into()))?;
         self.machine = machine;
         self.budget = budget;
         Ok(())
@@ -294,7 +299,8 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
             },
         ));
     }
-    let retained = retained_budget(plan.budget);
+    let retained = RetainedStorage::new(filament_exact::length_amount(plan.budget.retained_bytes))
+        .map_err(|stop| build_failure(&plan.program, stop.into()))?;
     let state_lease = retain_value(&value, &bounds, &workspace.storage, &retained)
         .map_err(|failure| build_failure(&plan.program, failure))?;
     let state = value;
@@ -312,20 +318,13 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
     })
 }
 
-fn retained_budget(budget: StepBudget) -> StorageBudget {
-    StorageBudget::new(
-        StorageClass::Retained,
-        filament_exact::length_amount(budget.retained_bytes),
-    )
-}
-
 #[implements("interface-003-AC-3", "FR-276-AC-10")]
 pub(super) fn retain_value(
     value: &Value,
     bounds: &Bounds,
     scratch: &StorageBudget,
-    retained: &StorageBudget,
-) -> Result<StorageLease, vm::Failure> {
+    retained: &RetainedStorage,
+) -> Result<RetainedLease, vm::Failure> {
     let bytes = value.checked_retained_bytes(bounds, scratch)?;
     Ok(retained.reserve(filament_exact::length_amount(bytes))?)
 }
@@ -333,8 +332,12 @@ pub(super) fn retain_value(
 pub(super) fn retain_progress(
     value: &filament_exact::Integer,
     bounds: &Bounds,
-    retained: &StorageBudget,
-) -> Result<StorageLease, vm::Failure> {
+    retained: &RetainedStorage,
+) -> Result<RetainedLease, vm::Failure> {
+    Ok(retained.reserve(progress_bytes(value, bounds)?)?)
+}
+
+fn progress_bytes(value: &filament_exact::Integer, bounds: &Bounds) -> Result<u64, vm::Failure> {
     bounds.poll()?;
     let bits = value.magnitude_bits();
     if bits > bounds.limits().integer_bits {
@@ -353,7 +356,7 @@ pub(super) fn retain_progress(
         .ok_or(Stop::Physical(filament_exact::PhysicalStop::Capacity {
             requested: filament_exact::Needed::Unrepresentable,
         }))?;
-    Ok(retained.reserve(bytes)?)
+    Ok(bytes)
 }
 
 /// Compare sequence lengths with the plan capacities.
@@ -418,7 +421,7 @@ fn source_node(program: &Program, site: ExecutionSite) -> Option<&NodeKey> {
 }
 
 #[implements("interface-003-AC-3", "interface-008-AC-2")]
-pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> MonitorFailure {
+pub(super) fn build_failure(program: &ValueArc<Program>, failure: vm::Failure) -> MonitorFailure {
     let mut result = MonitorFailure {
         code: MonitorFailureCode::Resource,
         input: None,
@@ -449,13 +452,13 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
                 result.invariant = Some(Box::new(ExecutorInvariantFailure {
                     code: ExecutorInvariantCode::Scalar,
                     site: site.into(),
-                    program: Rc::clone(program),
+                    program: ValueArc::clone(program),
                 }));
             }
             result.scalar = Some(Box::new(ScalarFailure {
                 site: site.into(),
                 stop: *stop,
-                program: Rc::clone(program),
+                program: ValueArc::clone(program),
             }));
         }
 
@@ -475,7 +478,7 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
                 site: native.site.into(),
                 failure: native.failure,
                 arena: native.arena,
-                program: Rc::clone(program),
+                program: ValueArc::clone(program),
             }));
         }
         vm::Failure::Invariant { site, cause } => {
@@ -493,7 +496,7 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
             result.invariant = Some(Box::new(ExecutorInvariantFailure {
                 code,
                 site: site.into(),
-                program: Rc::clone(program),
+                program: ValueArc::clone(program),
             }));
         }
         vm::Failure::Membership(native) => {
@@ -512,14 +515,14 @@ pub(super) fn build_failure(program: &Rc<Program>, failure: vm::Failure) -> Moni
                 result.invariant = Some(Box::new(ExecutorInvariantFailure {
                     code: ExecutorInvariantCode::Membership,
                     site: site.into(),
-                    program: Rc::clone(program),
+                    program: ValueArc::clone(program),
                 }));
             }
             result.admission = Some(Box::new(AdmissionFailure {
                 site: site.into(),
                 failure,
                 arena,
-                program: Rc::clone(program),
+                program: ValueArc::clone(program),
             }));
         }
     }
@@ -538,7 +541,8 @@ fn stop_code(stop: &Stop) -> MonitorFailureCode {
 mod tests {
     use super::*;
     use filament_exact::{
-        CancelCause, Integer, LimitKind, Needed, PhysicalStop, Refusal, SemanticStop, ValueLimits,
+        CancelCause, Integer, LimitKind, Needed, PhysicalStop, Refusal, SemanticStop, StorageClass,
+        ValueLimits,
     };
     use ix_trace_rs::trace;
 
@@ -565,7 +569,7 @@ mod tests {
         assert!(!within(23, 3));
     }
 
-    #[trace("interface-003-AC-3", "interface-003-AC-4")]
+    #[trace("interface-003-AC-3")]
     #[test]
     fn retained_replacement_admits_new_owner_before_prior_release() {
         let bounds = Bounds::new(
@@ -585,7 +589,7 @@ mod tests {
         let value = Value::Boolean(true);
         let bytes =
             filament_exact::length_amount(value.checked_retained_bytes(&bounds, &scratch).unwrap());
-        let retained = StorageBudget::new(StorageClass::Retained, bytes);
+        let retained = RetainedStorage::new(bytes).unwrap();
         let prior = retain_value(&value, &bounds, &scratch, &retained)
             .ok()
             .unwrap();
@@ -595,7 +599,6 @@ mod tests {
                 class: StorageClass::Retained, bound, requested: Needed::Exact(requested)
             }))) if bound == bytes && requested == bytes.saturating_mul(2))
         );
-        assert_eq!(prior.bytes(), bytes);
         assert_eq!(retained.live(), bytes);
         drop(prior);
         assert!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained).is_ok());

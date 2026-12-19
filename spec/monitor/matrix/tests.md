@@ -22,7 +22,7 @@ type: TestMatrix
 | FR-276 | FR-276-AC-10 | TC-200 | 🚧 Prior producer transaction evidence retained. Bounded native storage/value/cancellation stop rollback, reading-baseline preservation and successful retry require revised evidence. |
 | FR-276 | FR-276-AC-11 | TC-200 | ✅ Implemented: filament-integration tests/monitor_tick_producer.rs (PR agent-ix/filament-integration#96, Refs IR-722), against the FSL TickMonitorReference oracle |
 | FR-276 | FR-276-AC-12 | TC-200 | ✅ Implemented: filament-integration tests/monitor_program.rs state_bound_violations_fail_at_the_entry_site_commit_nothing_and_terminate over a controlled arena (the real producer never emits an over-bound entry) |
-| FR-276 | FR-276-AC-13 | TC-200 | 🚧 Prior discrete operating controls remain relevant. Revised type-check boundary, value-limit, retained storage and cancellation controls require current execution. Producer-admitted allocator and PathArenaCapacity evidence remains open. |
+| FR-276 | FR-276-AC-13 | TC-200 | 🚧 Prior discrete operating controls remain relevant. RT-local preparation table admission and lifetime, native type-check boundary, value-limit, retention and cancellation controls require current execution. Producer-admitted Program owner allocation, final-drop, outstanding-step replacement and PathArenaCapacity evidence remains open. |
 | FR-276 | FR-276-AC-14 | TC-200 | 🚧 Partial: previous producer identity and transaction controls remain reference evidence. Typed physical owner-stop projection and actual producer-admitted denial/retries require refreshed evidence. |
 
 ## Test Case Summary

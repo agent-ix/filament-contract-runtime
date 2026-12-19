@@ -3,10 +3,11 @@
 
 use alloc::vec::Vec;
 use filament_exact::{
-    Bounds, CollectionKind, MemberOwner, Presence, Stop, StorageBudget, ValueType,
+    Bounds, CollectionKind, MemberOwner, Presence, Stop, StorageBudget, StorageLease, ValueType,
 };
 use filament_semantic_value::declaration::CompositeShape;
 
+use super::program::{preparation_lease, preparation_vec};
 use super::{
     ExpressionId, Operation, Program, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
 };
@@ -20,6 +21,7 @@ fn refusal(parts: &ProgramParts, index: usize, code: Code) -> ProgramRefusal {
         code,
         node: parts.expressions.get(index).map(|node| node.key.clone()),
         membership_failure: None,
+        storage_failure: None,
     }
 }
 
@@ -28,11 +30,9 @@ impl Construction {
         parts: &ProgramParts,
         bounds: &Bounds,
         storage: &StorageBudget,
+        retained: &mut StorageLease,
     ) -> Result<Self, ProgramRefusal> {
-        let mut records = Vec::new();
-        records
-            .try_reserve_exact(parts.expressions.len())
-            .map_err(|_| refusal(parts, 0, Code::Storage))?;
+        let mut records = preparation_vec(parts.expressions.len(), retained, None)?;
         records.resize_with(parts.expressions.len(), || None);
         for (index, node) in parts.expressions.iter().enumerate() {
             bounds
@@ -82,11 +82,12 @@ impl Construction {
                     if fields.len() != declared.len() {
                         return Err(refusal(parts, index, Code::TypeMismatch));
                     }
-                    let mut ordered = Vec::new();
-                    ordered
-                        .try_reserve_exact(fields.len())
-                        .map_err(|_| refusal(parts, index, Code::Storage))?;
+                    let mut scratch = preparation_lease(storage, Some(&node.key))?;
+                    let mut ordered = preparation_vec(fields.len(), &mut scratch, Some(&node.key))?;
                     for (member, child) in fields {
+                        bounds
+                            .poll()
+                            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
                         let MemberOwner::Node(owner) = member.owner() else {
                             return Err(refusal(parts, index, Code::InvalidReference));
                         };
@@ -103,11 +104,11 @@ impl Construction {
                             }
                         }
                     }
-                    let mut operands = Vec::new();
-                    operands
-                        .try_reserve_exact(declared.len())
-                        .map_err(|_| refusal(parts, index, Code::Storage))?;
+                    let mut operands = preparation_vec(declared.len(), retained, Some(&node.key))?;
                     for field in declared {
+                        bounds
+                            .poll()
+                            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
                         if field.presence() != Presence::Required {
                             return Err(refusal(parts, index, Code::TypeMismatch));
                         }

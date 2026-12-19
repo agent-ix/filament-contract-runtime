@@ -23,7 +23,7 @@ impl Machine {
             .and_then(|values| values.get(position))
             .copied()
             .ok_or_else(|| broken(site, Broken::Address))?;
-        resources.bounds.poll()?;
+        resources.poll(site)?;
         self.frame(
             Frame::ConstructCheck {
                 expression,
@@ -44,6 +44,7 @@ impl Machine {
         &self,
         count: usize,
         resources: &Resources,
+        site: Site,
     ) -> Result<(Vec<Value>, ScratchLease), Failure> {
         let live = self
             .values
@@ -54,7 +55,7 @@ impl Machine {
             .and_then(|n| n.checked_add(self.projections.len()))
             .and_then(|n| n.checked_add(self.computed.len()))
             .ok_or_else(|| StepResourceStop::storage(count))?;
-        resources.reserve(live, count)
+        resources.reserve(live, count, site)
     }
 
     #[implements("interface-010-AC-1", "interface-010-AC-3", "interface-011-AC-3")]
@@ -69,13 +70,13 @@ impl Machine {
     ) -> Result<(), Failure> {
         let site = Site::Expression(expression);
         resources.check_occurrences(filament_exact::length_amount(count), site)?;
-        let (mut values, lease) = self.value_storage(count, resources)?;
+        let (mut values, lease) = self.value_storage(count, resources, site)?;
         for operand in self
             .values
             .get(base..)
             .ok_or_else(|| broken(site, Broken::ValueStack))?
         {
-            resources.visit()?;
+            resources.visit(site)?;
             values.push(resources.copy_value(
                 resolve(
                     program,
@@ -172,7 +173,7 @@ impl Machine {
         };
         let mut count = 0_usize;
         for value in owner.elements() {
-            resources.visit()?;
+            resources.visit(site)?;
             let Value::Collection(inner) = value else {
                 return Err(broken(site, Broken::Projection));
             };
@@ -184,14 +185,14 @@ impl Machine {
                 .ok_or_else(|| StepResourceStop::storage(usize::MAX))?;
         }
         resources.check_occurrences(filament_exact::length_amount(count), site)?;
-        let (mut values, lease) = self.value_storage(count, resources)?;
+        let (mut values, lease) = self.value_storage(count, resources, site)?;
         for value in owner.elements() {
-            resources.visit()?;
+            resources.visit(site)?;
             let Value::Collection(inner) = value else {
                 return Err(broken(site, Broken::Projection));
             };
             for value in inner.elements() {
-                resources.visit()?;
+                resources.visit(site)?;
                 values.push(resources.copy_value(value, site)?);
             }
         }

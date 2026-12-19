@@ -10,7 +10,6 @@ use filament_exact::{
 use ix_trace_rs::trace;
 
 #[test]
-#[trace("TC-016", "FR-006-AC-3")]
 fn value_dimensions_have_closed_spellings() {
     let expected = [
         (LimitKind::IntegerBits, "integer_bits"),

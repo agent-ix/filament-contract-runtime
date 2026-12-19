@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Atomic entry execution over the retained canonical state.
 
-use alloc::rc::Rc;
 use filament_exact::{
-    Bounds, Cancel, FieldValue, Integer, IntegerArithmetic, Outcome, StorageLease, Value,
+    Bounds, Cancel, FieldValue, Integer, IntegerArithmetic, Outcome, Value, ValueArc,
 };
 use ix_trace_rs::implements;
 
 use super::{
+    budget::RetainedLease,
     executor::{build_failure, retain_progress, retain_value, state_defect},
     input, vm, Event, FunctionId, InputRefusal, Monitor, MonitorFailure, MonitorFailureCode,
     MonitorStep, Reading, Watermark,
@@ -87,7 +87,7 @@ impl Monitor {
         self.progress = Some(boundary);
         self.progress_lease = Some(progress_lease);
         Ok(MonitorStep {
-            program: Rc::clone(&self.program),
+            program: ValueArc::clone(&self.program),
             results,
             _storage: results_lease,
         })
@@ -166,7 +166,7 @@ impl Monitor {
         self.state_lease = state_lease;
         self.baseline = Some(event.reading.value);
         Ok(MonitorStep {
-            program: Rc::clone(&self.program),
+            program: ValueArc::clone(&self.program),
             results,
             _storage: results_lease,
         })
@@ -193,7 +193,7 @@ impl Monitor {
         function: FunctionId,
         bounds: &Bounds,
         workspace: &vm::InvocationWorkspace,
-    ) -> Result<(Value, Value, StorageLease, StorageLease), MonitorFailure> {
+    ) -> Result<(Value, Value, RetainedLease, RetainedLease), MonitorFailure> {
         if let Value::Composite(tuple) = value {
             if let (
                 Some(FieldValue::Present(Value::Composite(state))),

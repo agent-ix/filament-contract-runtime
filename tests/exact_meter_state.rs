@@ -87,11 +87,17 @@ fn lazy_connective_skips_unselected_operand_and_preserves_selected_stop() {
         Cancel::new(),
     );
     for left in [false, true] {
+        let ran = Cell::new(false);
         assert_eq!(
             evaluate_boolean_short_circuit(
                 C::And,
                 left,
-                || Outcome::Completed(true),
+                || {
+                    ran.set(true);
+                    Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+                        Undefined::DivisionByZero,
+                    )))
+                },
                 &zero,
                 &owner
             ),
@@ -100,6 +106,10 @@ fn lazy_connective_skips_unselected_operand_and_preserves_selected_stop() {
                 bound: 0,
                 needed: Needed::Exact(1)
             })
+        );
+        assert!(
+            !ran.get(),
+            "left operand must be admitted before right selection"
         );
     }
     assert_eq!(owner.live(), 0);

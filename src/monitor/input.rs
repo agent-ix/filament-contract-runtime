@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Borrowed original input associations and owned canonical step results.
 
+use super::budget::RetainedLease;
 use super::{MonitorFailure, MonitorFailureCode, Program};
-use alloc::rc::Rc;
-use filament_exact::{Integer, NodeKey, StorageLease, Value};
+use filament_exact::{Integer, NodeKey, Value, ValueArc};
 
 /// Original independently admitted association attached to an input.
 ///
@@ -106,9 +106,9 @@ pub enum InputRefusal {
 
 /// Original source Results, qualified by the retained immutable program owner.
 pub struct MonitorStep {
-    pub(super) program: Rc<Program>,
+    pub(super) program: ValueArc<Program>,
     pub(super) results: Value,
-    pub(super) _storage: StorageLease,
+    pub(super) _storage: RetainedLease,
 }
 
 impl MonitorStep {
@@ -117,7 +117,7 @@ impl MonitorStep {
         &self.results
     }
     /// Complete original program association; no replacement PlanId is created.
-    pub fn program(&self) -> &Rc<Program> {
+    pub fn program(&self) -> &ValueArc<Program> {
         &self.program
     }
 }

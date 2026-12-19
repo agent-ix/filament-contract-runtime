@@ -86,12 +86,20 @@ No complete temporal criterion is upgraded by the retained run, publication or r
     separately with an `init` returning 3 activations.
 11. Construct a Program from complete parts. In a dedicated test binary with a failing global
     allocator, refuse the first allocation inside `try_new`, then the first RT-owned scratch
-    reservation, then an allocation inside a literal's membership walk. Construct an expression arena nested 20,000 levels deep on a
+    allocation, a retained table allocation, the final shared Program owner allocation and an
+    allocation inside a literal's membership walk. Establish the required preparation storage
+    ceiling, admit exact fit, refuse one byte less, and assert cleanup on each refusal. Hold
+    another reference to the admitted Program, drop the first reference and then the last;
+    reservations release on final drop. Construct an expression arena nested 20,000 levels deep on a
     512 KiB stack. Inspect the `try_new` signature. For build and one event step, set a discrete interpreter/stack/scratch count one below needed use. Exercise one-over
     native value and retained storage bounds, plus cancellation after membership or nested
     execution begins. Assert rollback of state/input/baseline, lease cleanup and successful
     retry. Then refuse one allocation under the failing
     allocator; inspect the `PathArenaCapacity` mapping.
+    Hold a returned MonitorStep while replacing the retained ceiling with one byte below the live
+    total (State, progress and all outstanding steps); check rejection preserves the old operating
+    ceiling, State and progress. Establish exact fit and drop the held step; confirm the next
+    invocation can reuse the released storage under the new ceiling.
 
 12. In the linked `filament-integration` consumer PR for FR-276-AC-14, obtain valid
     `ProgramParts` identities from genuine producer-admitted checked-package values through
@@ -106,7 +114,8 @@ No complete temporal criterion is upgraded by the retained run, publication or r
     `TypeMismatch` and first-refusal order. Retain Step 11's independent RT scratch and
     literal-membership denial controls in that producer-admitted integration binary. RT-local
     private projection tests use no source identity and project actual owner-error values for
-    `Allocation` versus `Capacity` with different units and amounts. These projection controls
+    `WorkspaceLimit`, `Allocation` and `Capacity` with their original requests. Separate
+    RT-local preparation allocation controls cover table admission and lifetime. These controls
     do not claim real capacity exhaustion, Program construction or allocator-denial coverage.
 
 Steps 1 to 12 requiring identities run in `filament-integration` on genuine producer-admitted
@@ -158,12 +167,16 @@ PR must land before the combined IR-1400 adoption is considered complete.
   nothing, and the further input returns `Terminated`. The `init` case returns `MonitorFailure`
   code `Invariant` with `StateBound` at the `init` site and no monitor.
 - Step 11 returns a Program, then `Membership` (first allocation, a type check), `Storage`
-  (RT scratch) and `Membership` (literal walk) refusals with no Program; the deep
+  (RT scratch, retained table and final owner allocations) and `Membership` (literal walk)
+  refusals with no Program; the exact preparation bound succeeds, one byte less refuses,
+  temporary storage releases, and retained storage releases with the last Program reference. The deep
   arena constructs; `try_new` takes `ProgramParts`, `&Bounds` and `&StorageBudget`; discrete limits retain
   their precise StepResource evidence. Value and storage boundaries and cancellation retain their
   native typed Stop and transactional cleanup; the refused allocation retains its physical cause; `PathArenaCapacity` reaches `path_capacity` with code `Resource`.
+  Held MonitorStep leases remain counted on replacement refusal and successful exact-fit
+  replacement, with reclaimed bytes available after step drop.
 
 - Step 12 preserves the owner native error class, unit and amount at `Membership`, performs
   no allocation during refusal projection, publishes no Program on failure, and permits
   identical valid-parts retry. Semantic validation remains `TypeMismatch`; RT scratch is
-  `Storage`, and literal membership retains `EnvironmentFailure`.
+  `Storage` with native `storage_failure`, and literal membership retains `EnvironmentError`.

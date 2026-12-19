@@ -11,9 +11,9 @@ use core::cell::Cell;
 use ix_trace_rs::implements;
 
 use filament_exact::{
-    Bounds, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic, LimitKind,
-    Needed, OrderedOperands, Outcome, PhysicalStop, Stop, StorageBudget, StorageClass,
-    StorageLease, UnionValue, Value, ValueArc, ValueType,
+    Bounds, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic,
+    IntegerInterval, LimitKind, Needed, OrderedOperands, Outcome, PhysicalStop, Stop,
+    StorageBudget, StorageClass, StorageLease, UnionValue, Value, ValueArc, ValueType,
 };
 use filament_semantic_value::{
     declaration::CompositeShape,
@@ -221,6 +221,33 @@ enum Frame {
         arguments: usize,
         values: usize,
     },
+}
+
+impl Frame {
+    fn site(&self) -> Site {
+        match self {
+            Self::FoldNext(state) | Self::FoldBody(state) => Site::Expression(state.expression()),
+            Self::MapNext(state) | Self::MapBody(state) => Site::Expression(state.expression()),
+            Self::FoldStart { expression, .. }
+            | Self::MapStart { expression, .. }
+            | Self::Unary { expression }
+            | Self::Equality { expression }
+            | Self::SequenceElement { expression, .. }
+            | Self::Construct { expression, .. }
+            | Self::ConstructCheck { expression, .. }
+            | Self::Scalar { expression }
+            | Self::TupleElement { expression }
+            | Self::BooleanLeft { expression, .. }
+            | Self::BooleanRight { expression }
+            | Self::Bind { expression, .. }
+            | Self::Restore { expression, .. }
+            | Self::Evaluate { expression, .. }
+            | Self::Choose { expression, .. }
+            | Self::Check { expression, .. }
+            | Self::Apply { expression, .. } => Site::Expression(*expression),
+            Self::Return { function, .. } => Site::Function(*function),
+        }
+    }
 }
 
 struct Checks {
@@ -460,8 +487,12 @@ impl Resources {
             storage,
         }
     }
-    fn visit(&mut self) -> Result<(), Failure> {
-        self.bounds.poll()?;
+    fn poll(&self, site: Site) -> Result<(), Failure> {
+        self.bounds.poll().map_err(|stop| scalar_stop(site, stop))
+    }
+
+    fn visit(&mut self, site: Site) -> Result<(), Failure> {
+        self.poll(site)?;
         let next = self.work.checked_add(1);
         if next.is_none_or(|next| next > self.limits.work) {
             return Err(StepResourceStop {
@@ -476,8 +507,13 @@ impl Resources {
         Ok(())
     }
     #[implements("interface-003-AC-2", "interface-008-AC-3")]
-    fn reserve<T>(&self, live: usize, count: usize) -> Result<(Vec<T>, ScratchLease), Failure> {
-        self.bounds.poll()?;
+    fn reserve<T>(
+        &self,
+        live: usize,
+        count: usize,
+        site: Site,
+    ) -> Result<(Vec<T>, ScratchLease), Failure> {
+        self.poll(site)?;
         let used = live.saturating_add(self.elements.get());
         if used
             .checked_add(count)
@@ -491,8 +527,11 @@ impl Resources {
             }
             .into());
         }
-        let mut bytes = self.storage.reserve(0)?;
-        let values = reserved_vec(count, &mut bytes)?;
+        let mut bytes = self
+            .storage
+            .reserve(0)
+            .map_err(|stop| scalar_stop(site, stop))?;
+        let values = reserved_vec(count, &mut bytes).map_err(|stop| scalar_stop(site, stop))?;
         self.elements.set(
             self.elements
                 .get()
@@ -521,13 +560,33 @@ impl Resources {
                 },
             ));
         }
-        self.bounds.poll().map_err(|stop| scalar_stop(site, stop))
+        self.poll(site)
     }
 
     fn copy_value(&self, value: &Value, site: Site) -> Result<Value, Failure> {
         value
             .checked_copy(&self.bounds, &self.storage)
             .map_err(|stop| scalar_stop(site, stop))
+    }
+
+    /// Execute the selected arithmetic expression using this invocation's real
+    /// owner. No completed value exists until the kernel returns success.
+    #[implements("interface-008-AC-1", "interface-008-AC-2")]
+    fn integer_arithmetic(
+        &self,
+        site: Site,
+        operation: IntegerArithmetic<'_>,
+        bound: Option<&IntegerInterval>,
+    ) -> Result<Value, Failure> {
+        match filament_exact::evaluate_integer_arithmetic(
+            operation,
+            bound,
+            &self.bounds,
+            &self.storage,
+        ) {
+            Outcome::Completed(value) => Ok(Value::Integer(value)),
+            Outcome::Stopped(stop) => Err(scalar_stop(site, stop)),
+        }
     }
 }
 
@@ -714,7 +773,7 @@ impl Machine {
         self.values.clear();
         self.arguments.clear();
         let mut resources = Resources::new(limits, bounds, workspace.storage.clone());
-        resources.bounds.poll()?;
+        resources.poll(Site::Function(function))?;
         let admitted = match required {
             Some((value, expected)) => admit_value(
                 program.types(),
@@ -791,7 +850,7 @@ impl Machine {
             resources,
         )?;
         while let Some(frame) = self.frames.pop() {
-            resources.visit()?;
+            resources.visit(frame.site())?;
             match frame {
                 Frame::FoldStart { expression, scope } => {
                     self.fold_start(program, supplied, expression, scope, resources)?
@@ -1214,13 +1273,13 @@ impl Machine {
             .and_then(|n| n.checked_add(self.projections.len()))
             .and_then(|n| n.checked_add(self.computed.len()))
             .ok_or_else(|| StepResourceStop::storage(count))?;
-        let (mut slots, lease) = resources.reserve::<FieldValue>(live, count)?;
+        let (mut slots, lease) = resources.reserve::<FieldValue>(live, count, site)?;
         for operand in self
             .values
             .get(base..)
             .ok_or_else(|| broken(site, Broken::ValueStack))?
         {
-            resources.visit()?;
+            resources.visit(site)?;
             let value = resolve(
                 program,
                 supplied,
@@ -1326,15 +1385,7 @@ impl Machine {
             _ => None,
         };
         let outcome = if let Some(operation) = arithmetic {
-            match filament_exact::evaluate_integer_arithmetic(
-                operation,
-                bound,
-                &resources.bounds,
-                &resources.storage,
-            ) {
-                Outcome::Completed(value) => Outcome::Completed(Value::Integer(value)),
-                Outcome::Stopped(stop) => Outcome::Stopped(stop),
-            }
+            Outcome::Completed(resources.integer_arithmetic(site, operation, bound)?)
         } else if let Operation::IntegerOrder { operator, .. } = node.operation {
             match filament_exact::order_numbers(
                 operator,
@@ -1428,7 +1479,7 @@ impl Machine {
                 } else {
                     let mut found = None;
                     for (position, field) in fields.iter().enumerate() {
-                        resources.visit()?;
+                        resources.visit(site)?;
                         if field.name() == member.member() {
                             found = Some(position);
                             break;
@@ -2097,8 +2148,9 @@ mod tests {
     fn live_builder_elements_are_reclaimed_on_drop() {
         let mut resources = resources();
         resources.limits.scratch_elements = 2;
-        let (_values, lease) = resources.reserve::<Value>(1, 1).ok().unwrap();
-        match resources.reserve::<Value>(1, 1) {
+        let site = Site::Expression(ExpressionId(0));
+        let (_values, lease) = resources.reserve::<Value>(1, 1, site).ok().unwrap();
+        match resources.reserve::<Value>(1, 1, site) {
             Err(Failure::Stop(stop)) => {
                 assert_eq!(stop.resource, StepResource::ScratchElements);
                 assert_eq!(
@@ -2111,7 +2163,7 @@ mod tests {
         drop(_values);
         drop(lease);
         assert_eq!(resources.storage.live(), 0);
-        assert!(resources.reserve::<Value>(1, 1).is_ok());
+        assert!(resources.reserve::<Value>(1, 1, site).is_ok());
     }
 
     #[trace("interface-003-AC-3")]
@@ -2125,22 +2177,23 @@ mod tests {
             &Bounds::new(budget.scalar, Cancel::new()),
             StorageBudget::new(StorageClass::Pending, bytes),
         );
-        let (values, lease) = resources.reserve::<usize>(0, 1).ok().unwrap();
+        let site = Site::Expression(ExpressionId(7));
+        let (values, lease) = resources.reserve::<usize>(0, 1, site).ok().unwrap();
         assert!(
-            matches!(resources.reserve::<usize>(0, 1), Err(Failure::Kernel(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, requested: Needed::Exact(requested), .. }))) if bound == bytes && requested == bytes.saturating_mul(2))
+            matches!(resources.reserve::<usize>(0, 1, site), Err(Failure::Scalar { site: Site::Expression(ExpressionId(7)), stop }) if matches!(*stop, Stop::Physical(PhysicalStop::WorkspaceLimit { bound, requested: Needed::Exact(requested), .. }) if bound == bytes && requested == bytes.saturating_mul(2)))
         );
         assert_eq!(resources.storage.live(), bytes);
         drop(values);
         drop(lease);
         assert_eq!(resources.storage.live(), 0);
-        assert!(resources.reserve::<usize>(0, 1).is_ok());
+        assert!(resources.reserve::<usize>(0, 1, site).is_ok());
     }
 
     #[trace("interface-003-AC-3")]
     #[test]
     fn cancellation_after_dispatch_reaches_nested_membership() {
         let mut resources = resources();
-        assert!(resources.visit().is_ok());
+        assert!(resources.visit(Site::Function(FunctionId(0))).is_ok());
         resources.bounds.cancel().cancel(CancelCause::Deadline);
         match check(&mut resources) {
             Err(Failure::Membership(native)) => {
@@ -2171,6 +2224,93 @@ mod tests {
         assert!(
             matches!(resources.check_occurrences(101, site), Err(Failure::Scalar { stop, .. }) if matches!(*stop, Stop::ValueLimit { limit: LimitKind::ValueOccurrences, bound: 100, needed: Needed::Exact(101) }))
         );
+    }
+
+    #[trace("interface-008-AC-2", "interface-008-AC-3")]
+    #[test]
+    fn selected_arithmetic_preserves_site_and_native_stops() {
+        let site = Site::Expression(ExpressionId(23));
+        let three = Integer::from(3_u64);
+        let two = Integer::from(2_u64);
+        let mut limits = budget();
+        limits.scalar.integer_bits = 2;
+        let bounds = Bounds::new(limits.scalar, Cancel::new());
+        let value_limited = Resources::new(
+            limits,
+            &bounds,
+            StorageBudget::new(StorageClass::Pending, 100_000),
+        );
+        assert!(
+            matches!(value_limited.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::ValueLimit { limit: LimitKind::IntegerBits, bound: 2, needed: Needed::Exact(3) }))
+        );
+
+        let mut limits = budget();
+        limits.scalar.integer_bits = 512;
+        let bounds = Bounds::new(limits.scalar, Cancel::new());
+        let limited_storage = StorageBudget::new(StorageClass::Pending, 0);
+        let physical = Resources::new(limits, &bounds, limited_storage.clone());
+        let large = Integer::from(i128::MAX);
+        assert!(
+            matches!(physical.integer_arithmetic(site, IntegerArithmetic::Multiply(&large, &large), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::Physical(PhysicalStop::WorkspaceLimit { class: StorageClass::Pending, bound: 0, .. })))
+        );
+        assert_eq!(limited_storage.live(), 0);
+
+        let mut selected = Resources::new(
+            limits,
+            &bounds,
+            StorageBudget::new(StorageClass::Pending, 100_000),
+        );
+        assert!(selected.visit(site).is_ok());
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert!(
+            matches!(selected.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if *stop == (Stop::Cancelled { cause: CancelCause::Deadline }))
+        );
+        assert_eq!(selected.storage.live(), 0);
+
+        let retry = self::resources();
+        let interval = IntegerInterval::construct(
+            Integer::zero(),
+            Integer::from(4_u64),
+            &retry.bounds,
+            &retry.storage,
+        )
+        .unwrap();
+        assert!(
+            matches!(retry.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), Some(&interval)),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::Semantic(filament_exact::SemanticStop::Refused(filament_exact::Refusal::IntegerOutOfDomain { .. }))))
+        );
+        assert!(
+            matches!(retry.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Ok(Value::Integer(value)) if value == Integer::from(5_u64))
+        );
+    }
+
+    #[trace("interface-010-AC-3")]
+    #[test]
+    fn sequence_dispatch_cancellation_keeps_selected_expression_site() {
+        let mut resources = resources();
+        let frame = Frame::SequenceElement {
+            expression: ExpressionId(17),
+            position: 3,
+            scope: Scope {
+                function: FunctionId(0),
+                start: 0,
+                len: 0,
+                invocation: 0,
+            },
+        };
+        assert!(resources.visit(frame.site()).is_ok());
+        resources.bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(resources.visit(frame.site()),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(17)), stop })
+            if *stop == (Stop::Cancelled { cause: CancelCause::Requested })));
     }
 
     #[trace("interface-003-AC-3", "interface-008-AC-3")]

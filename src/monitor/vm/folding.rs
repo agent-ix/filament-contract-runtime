@@ -20,6 +20,12 @@ pub(super) struct FoldState {
     bound: bool,
 }
 
+impl FoldState {
+    pub(super) fn expression(&self) -> ExpressionId {
+        self.expression
+    }
+}
+
 impl Machine {
     #[implements("interface-010-AC-2", "interface-010-AC-3")]
     pub(super) fn fold_start(
@@ -155,7 +161,7 @@ impl Machine {
                 .ok_or_else(|| broken(site, Broken::ValueStack))?;
             return self.value(state.accumulator, resources);
         }
-        resources.bounds.poll()?;
+        resources.poll(site)?;
         self.slot(resources)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {

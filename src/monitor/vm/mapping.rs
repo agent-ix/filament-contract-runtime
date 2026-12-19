@@ -23,6 +23,12 @@ pub(super) struct MapState {
     bound: bool,
 }
 
+impl MapState {
+    pub(super) fn expression(&self) -> ExpressionId {
+        self.expression
+    }
+}
+
 impl Machine {
     #[implements("interface-010-AC-4", "interface-010-AC-3")]
     pub(super) fn map_start(
@@ -63,7 +69,7 @@ impl Machine {
         }
         resources
             .check_occurrences(filament_exact::length_amount(source.elements().len()), site)?;
-        let (results, lease) = self.value_storage(source.elements().len(), resources)?;
+        let (results, lease) = self.value_storage(source.elements().len(), resources, site)?;
         self.frame(
             Frame::MapNext(MapState {
                 expression,
@@ -130,7 +136,7 @@ impl Machine {
             );
             return self.computed_result(outcome, site, resources);
         }
-        resources.bounds.poll()?;
+        resources.poll(site)?;
         self.slot(resources)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {

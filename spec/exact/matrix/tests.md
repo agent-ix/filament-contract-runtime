@@ -29,7 +29,8 @@ here. Rows below retain 🚧 where a separate criterion or owner mapping is open
 | FR-006 | FR-006-AC-10 | — (Inspection) | 🚧 planned: RT-local non-test panic-site inspection has no bound evidence symbol |
 | FR-008 | FR-008-AC-3, FR-008-AC-4 | — | 🚧 RT collection and canonical-key consumer evidence remains planned; owner mapping is outstanding |
 | FR-008 | FR-008-AC-13 | TC-024 | 🚧 RT duplicate ValueType removed; kernel deep metadata owner evidence requires mapping |
-| FR-008 | FR-008-AC-10, FR-008-AC-11, FR-008-AC-12 | TC-096 (`filament-integration`) | 🚧 Prior semantic collection ordering and canonical-member evidence is retained. Revised source/workspace admission and cancellation controls require current bounded owner evidence. |
+| FR-008 | FR-008-AC-10, FR-008-AC-11 | TC-096 (`filament-integration`) | 🚧 Prior semantic collection ordering and canonical-member evidence is retained. Revised source/workspace admission and cancellation controls require current bounded owner evidence. |
+| FR-008 | FR-008-AC-12 | Inspection | RT delegates bounded traversal and reformation directly to the shared kernel owner. Inspect delegation and shared owner occurrence order. |
 | FR-007 | FR-007-AC-8 | TC-034 | 🚧 RT-local tests cover all six literal spellings and their consumed `RoundingMode` mapping, the consumed enum's `Exact` default, all six modes on positive and negative ties, and explicit `Exact` refusal; compiler package omission selecting `Exact` remains unbacked here |
 | FR-007 | FR-007-AC-13 | TC-035 | ✅ `tests/exact_unit_owner.rs` pins the consumed FSV `CompoundUnit` Debug rendering; other boxed exact-kernel Debug obligations are specified by filament-exact. |
 | FR-007 | FR-007-AC-15 | TC-034 | ✅ RT-local test checks all three quotient-sign vectors, rounded coefficients and exact loss |
@@ -118,7 +119,8 @@ in TC-032 and backend negotiation in TC-030/TC-195; kernel deletion shall not re
 ## Evidence Locations
 
 - TC-198: `deny.toml` (`[sources] unknown-git = "deny"`, the three shared own-repository
-  `allow-git` entries, the dev-only first-party `ix-trace-rs` tooling entry and
+  `allow-git` entries, the compile-time first-party `ix-trace-rs` tooling entry
+  (optional normal proc-macro dependency and dev dependency) and
   `[graph] all-features = true`) and the Rust `check_deny_source` binary, run by
   `make deny-mutations`, which adds FSL Git dependencies in normal, build and dev tables in scratch
   copies and requires cargo-deny's `source-not-allowed` error for that repository. TC-199:
