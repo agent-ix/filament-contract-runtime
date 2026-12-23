@@ -119,11 +119,12 @@ crates that the runtime consumes.
   are not a port and not vendoring, and they are outside QSL-358 and the residue list. They
   consume the FSL `Value`, `Bounds`, `StorageBudget` and `Outcome` types where they need one.
 - **Dependency spelling.** `filament-exact` and `filament-semantic-value` are optional Git dependencies on
-  their own repositories, enabled only by the `exact` feature (interface-001-AC-11), and spelled
-  `branch = "track/bounded-exec"` during the bounded execution integration track (branch `main` in the ordinary ownership track). It carries no `rev`, `tag` or
-  `path`, and no committed `[patch]`; local development against a sibling checkout uses the
-  untracked `make use-local` patch. The runtime records no version, commit or digest of
-  either shared crate in its sources or specification.
+  their own repositories, enabled only by the `exact` feature (interface-001-AC-11), and declared
+  at one source for each, shared with every other consumer of that crate in the build: on `main`, a `rev`
+  naming a commit of that repository's `main` until the project release, then a release `tag`. It carries
+  no `branch` or `path`, and no committed `[patch]`; local development against a sibling checkout uses the
+  untracked `make use-local` patch. Apart from that `rev` or `tag` and the `Cargo.lock` entry it resolves to,
+  the runtime records no version, commit or digest of either shared crate in its sources or specification.
 - **One copy.** `Cargo.lock` holds one entry each for `filament-exact` and `filament-semantic-value`;
   `filament-canonical` and `filament-canonical-derive` enter transitively. Inspect the committed
   `Cargo.lock` for the shared-crate entries. `make deny` runs cargo-deny's source and licence
@@ -177,7 +178,7 @@ crates that the runtime consumes.
 | FR-275-AC-1 | With `exact` enabled, no public item the runtime defines (in `scalar` or any other module) has the name of an item that `filament-exact` or `filament-semantic-value` exports. | Inspection (TC-197) |
 | FR-275-AC-2 | No module, alias or feature of the runtime keeps a removed kernel definition reachable; after the IR-882 value-bearing cutover, inspection finds no RT-defined second `Value`, `CheckedEquality` evaluator, pair walker or membership walker, `UnitId` resolver, `EnumShape` registry, `EffectiveId` registry, copy of `UnitTable`, `TypeEnvironment`, `EnumMemberIndex` or `EnumDeclaration`, conversion layer, adapter or old-`Value` re-export. Quantity, enum, reference and checked-equality paths use the FSV owners directly. | Inspection (TC-197) |
 | FR-275-AC-3 | `filament-exact` is an optional dependency of the runtime, enabled only by the `exact` feature. | Inspection (TC-197) |
-| FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories with `branch = "track/bounded-exec"` on this integration track and no `rev`, `tag`, `path` or committed `[patch]`. | Inspection (TC-197) |
+| FR-275-AC-4 | The optional `filament-exact` and `filament-semantic-value` dependencies use their own `agent-ix` Git repositories at one source for each, shared with the other consumers of that crate: on `main`, a `rev` of a commit on that repository's `main` until the project release, then a release `tag`; no `branch`, `path` or committed `[patch]`. | Inspection (TC-197) |
 | FR-275-AC-5 | `Cargo.lock` holds exactly one entry each for `filament-exact`, `filament-semantic-value`, `filament-canonical` and `filament-canonical-derive`, and, after AD-004 step 5, the FSL-owned evaluation leaf. | Inspection (TC-197) |
 | FR-275-AC-7 | `deny.toml` admits only the `filament-exact`, `filament-semantic-value` and `filament-canonical` own-repository Git sources and the compile-time `ix-trace-rs` first-party tooling source (optional normal proc-macro edge under `exact` and dev edge, no linked runtime implementation) before AD-004 step 5, then also the FSL-owned evaluation leaf's own-repository Git source; it keeps `unknown-git = "deny"` and never admits the FSL Git repository. | Inspection (TC-198) |
 | FR-275-AC-8 | `make deny` reports cargo-deny's `source-not-allowed` error for the FSL Git repository, and exits non-zero, when a normal, build or dev dependency resolves from it; a licence failure alone does not satisfy this. | Test (TC-198) |
