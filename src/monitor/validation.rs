@@ -3,15 +3,19 @@
 
 use alloc::vec::Vec;
 
-use filament_exact::{CollectionKind, Integer, MemberOwner, NodeKey, Presence, ValueType};
+use filament_exact::{
+    Bounds, CollectionKind, Integer, MemberOwner, NodeKey, NodeRankTable, Presence, StorageBudget,
+    StorageLease, ValueType,
+};
 use filament_semantic_value::{
-    declaration::{CompositeShape, EnvironmentFailure, TypeCheckError},
+    declaration::{CompositeShape, TypeCheckError},
     quantity::QuantityUnit,
 };
 
 use super::program::{
-    Expression, ExpressionId, FunctionId, Operation, ProgramParts, ProgramRefusal,
-    ProgramRefusalCode as Code,
+    preparation_capacity, preparation_lease, preparation_order, preparation_rank, preparation_sort,
+    preparation_vec, reserve_preparation, Expression, ExpressionId, FunctionId, Operation,
+    ProgramParts, ProgramRefusal, ProgramRefusalCode as Code,
 };
 
 fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
@@ -19,41 +23,75 @@ fn refusal(code: Code, node: Option<&NodeKey>) -> ProgramRefusal {
         code,
         node: node.cloned(),
         membership_failure: None,
+        storage_failure: None,
     }
 }
 
 fn type_refusal(error: TypeCheckError, node: Option<&NodeKey>) -> ProgramRefusal {
-    let membership_failure = match error {
-        TypeCheckError::Refused(_) => return refusal(Code::TypeMismatch, node),
-        TypeCheckError::Allocation(request) => EnvironmentFailure::Allocation(request),
-        TypeCheckError::Capacity(request) => EnvironmentFailure::Capacity(request),
-    };
-    ProgramRefusal {
-        membership_failure: Some(membership_failure),
-        ..refusal(Code::Membership, node)
+    match error {
+        TypeCheckError::Refused(_) => refusal(Code::TypeMismatch, node),
+        TypeCheckError::Stopped(stop) => ProgramRefusal::stopped(stop, node),
     }
 }
 
-pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
-    validate_layout(parts)?;
-    let mut functions = Vec::new();
-    functions
-        .try_reserve_exact(parts.functions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
-    functions.extend(parts.functions.iter().map(|function| &function.key));
-    functions.sort_unstable();
+fn same_type(
+    parts: &ProgramParts,
+    left: &ValueType,
+    right: &ValueType,
+    bounds: &Bounds,
+    site: &NodeKey,
+) -> Result<bool, ProgramRefusal> {
+    parts
+        .types
+        .same_type(left, right, bounds)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(site)))
+}
+
+pub(super) fn validate(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
+    validate_layout(parts, bounds, storage)?;
+    let mut function_scratch = preparation_lease(storage, None)?;
+    let mut functions = preparation_vec(parts.functions.len(), &mut function_scratch, None)?;
+    let ranks = NodeRankTable::build_bounded(
+        parts.functions.iter().map(|function| &function.key),
+        parts.functions.len(),
+        bounds,
+        storage,
+    )
+    .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+    for function in &parts.functions {
+        functions.push((
+            preparation_rank(&ranks, &function.key, bounds)?,
+            &function.key,
+        ));
+    }
+    drop(ranks);
+    preparation_sort(&mut functions, |left, right| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+        Ok(left.0.cmp(&right.0))
+    })?;
     for pair in functions.windows(2) {
         if let [left, right] = pair {
-            if left == right {
-                return Err(refusal(Code::DuplicateKey, Some(left)));
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+            if left.0 == right.0 {
+                return Err(refusal(Code::DuplicateKey, Some(left.1)));
             }
         }
     }
+    drop(functions);
+    drop(function_scratch);
     for function in &parts.functions {
         for value_type in function.parameters.iter().chain([&function.result]) {
             parts
                 .types
-                .try_check_type(value_type)
+                .try_check_type(value_type, bounds, storage)
                 .map_err(|error| type_refusal(error, Some(&function.key)))?;
         }
         expression(parts, function.body, &function.key)?;
@@ -61,13 +99,13 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     for value in &parts.expressions {
         parts
             .types
-            .try_check_type(&value.value_type)
+            .try_check_type(&value.value_type, bounds, storage)
             .map_err(|error| type_refusal(error, Some(&value.key)))?;
         match &value.operation {
             Operation::Literal(literal) => {
                 if !parts
                     .types
-                    .admits(&value.value_type, literal)
+                    .admits(&value.value_type, literal, bounds, storage)
                     .map_err(|cause| ProgramRefusal {
                         membership_failure: Some(cause),
                         ..refusal(Code::Membership, Some(&value.key))
@@ -85,7 +123,7 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                     .parameters
                     .get(*position)
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -130,7 +168,8 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 };
                 let declaration = parts
                     .types
-                    .composite(key.clone())
+                    .composite(key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .ok_or_else(|| refusal(Code::TypeMismatch, Some(&value.key)))?;
                 let CompositeShape::Tuple(positions) = declaration.shape() else {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
@@ -138,7 +177,7 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 let expected = positions
                     .get(*position)
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -150,12 +189,16 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 let ValueType::Composite(key) = &receiver.value_type else {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 };
+                bounds
+                    .poll()
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
                 if member.owner() != &MemberOwner::Node(key.clone()) {
                     return Err(refusal(Code::InvalidReference, Some(&value.key)));
                 }
                 let declaration = parts
                     .types
-                    .composite(key.clone())
+                    .composite(key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .ok_or_else(|| refusal(Code::TypeMismatch, Some(&value.key)))?;
                 if !matches!(declaration.shape(), CompositeShape::Record(_)) {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
@@ -205,16 +248,19 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 let expected = if matches!(value.operation, Operation::SequenceMap { .. }) {
                     &scoped.value_type
                 } else {
-                    if !parts
-                        .types
-                        .same_type(&scoped.value_type, &ValueType::Boolean)
-                    {
+                    if !same_type(
+                        parts,
+                        &scoped.value_type,
+                        &ValueType::Boolean,
+                        bounds,
+                        &value.key,
+                    )? {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
                     source_type.element()
                 };
                 if result.kind() != CollectionKind::Sequence
-                    || !parts.types.same_type(result.element(), expected)
+                    || !same_type(parts, result.element(), expected, bounds, &value.key)?
                 {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
@@ -222,10 +268,13 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             Operation::Equality { left, right, .. } => {
                 expression(parts, *left, &value.key)?;
                 expression(parts, *right, &value.key)?;
-                if !parts
-                    .types
-                    .same_type(&value.value_type, &ValueType::Boolean)
-                {
+                if !same_type(
+                    parts,
+                    &value.value_type,
+                    &ValueType::Boolean,
+                    bounds,
+                    &value.key,
+                )? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -252,7 +301,8 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 };
                 let (_, member) = parts
                     .types
-                    .union_member(key.clone(), variant.clone())
+                    .union_member(key, variant, bounds)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?
                     .filter(|(_, member)| member.member().is_some())
                     .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
                 let expected = if let Operation::UnionPayload { position, .. } = value.operation {
@@ -263,7 +313,7 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 } else {
                     &ValueType::Boolean
                 };
-                if !parts.types.same_type(expected, &value.value_type) {
+                if !same_type(parts, expected, &value.value_type, bounds, &value.key)? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
             }
@@ -277,10 +327,13 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
                 if matches!(value.operation, Operation::SequenceSize { .. }) {
-                    if !parts
-                        .types
-                        .same_type(&value.value_type, &ValueType::Integer)
-                    {
+                    if !same_type(
+                        parts,
+                        &value.value_type,
+                        &ValueType::Integer,
+                        bounds,
+                        &value.key,
+                    )? {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
                 } else {
@@ -291,7 +344,7 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                     };
                     if inner.kind() != CollectionKind::Sequence
                         || result.kind() != CollectionKind::Sequence
-                        || !parts.types.same_type(inner.element(), result.element())
+                        || !same_type(parts, inner.element(), result.element(), bounds, &value.key)?
                     {
                         return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                     }
@@ -311,16 +364,16 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             | Operation::IntegerSubtract { left, right }
             | Operation::IntegerMultiply { left, right }
             | Operation::IntegerOrder { left, right, .. } => {
-                integer_operands(parts, value, &[*left, *right])?;
+                integer_operands(parts, value, &[*left, *right], bounds)?;
             }
             Operation::IntegerNegate { value: child } => {
-                integer_operands(parts, value, &[*child])?;
+                integer_operands(parts, value, &[*child], bounds)?;
             }
             Operation::BooleanNot { value: child } => {
-                boolean_operands(parts, value, &[*child])?;
+                boolean_operands(parts, value, &[*child], bounds)?;
             }
             Operation::BooleanAnd { left, right } | Operation::BooleanOr { left, right } => {
-                boolean_operands(parts, value, &[*left, *right])?;
+                boolean_operands(parts, value, &[*left, *right], bounds)?;
             }
             Operation::If {
                 condition,
@@ -328,10 +381,13 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
                 when_false,
             } => {
                 let condition = expression(parts, *condition, &value.key)?;
-                if !parts
-                    .types
-                    .same_type(&condition.value_type, &ValueType::Boolean)
-                {
+                if !same_type(
+                    parts,
+                    &condition.value_type,
+                    &ValueType::Boolean,
+                    bounds,
+                    &value.key,
+                )? {
                     return Err(refusal(Code::TypeMismatch, Some(&value.key)));
                 }
                 expression(parts, *when_true, &value.key)?;
@@ -339,36 +395,51 @@ pub(super) fn validate(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             }
         }
     }
-    let owners = validate_expression_graph(parts)?;
-    let mut expressions = Vec::new();
-    expressions
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
-    expressions.extend(
-        parts
-            .expressions
-            .iter()
-            .zip(&owners)
-            .map(|(value, owner)| (&value.key, value.body_path.as_slice(), *owner)),
-    );
-    expressions.sort_unstable_by(|left, right| {
-        (left.0, left.1, left.2.function.map(|id| id.0)).cmp(&(
-            right.0,
-            right.1,
-            right.2.function.map(|id| id.0),
-        ))
-    });
+    let (owners, _owner_scratch) = validate_expression_graph(parts, bounds, storage)?;
+    let mut expression_scratch = preparation_lease(storage, None)?;
+    let mut expressions = preparation_vec(parts.expressions.len(), &mut expression_scratch, None)?;
+    let ranks = NodeRankTable::build_bounded(
+        parts.expressions.iter().map(|value| &value.key),
+        parts.expressions.len(),
+        bounds,
+        storage,
+    )
+    .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+    for (value, owner) in parts.expressions.iter().zip(&owners) {
+        let rank = preparation_rank(&ranks, &value.key, bounds)?;
+        expressions.push((rank, &value.key, value.body_path.as_slice(), *owner));
+    }
+    drop(ranks);
+    preparation_sort(&mut expressions, |left, right| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
+        let rank = left.0.cmp(&right.0);
+        if !rank.is_eq() {
+            return Ok(rank);
+        }
+        let path = preparation_order(left.2, right.2, bounds, Some(left.1))?;
+        Ok(path.then_with(|| {
+            left.3
+                .function
+                .map(|id| id.0)
+                .cmp(&right.3.function.map(|id| id.0))
+        }))
+    })?;
     for pair in expressions.windows(2) {
         if let [left, right] = pair {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(left.1)))?;
             if left.0 == right.0
-                && left.1 == right.1
-                && (left.2.mixed
-                    || right.2.mixed
-                    || left.2.function.is_none()
-                    || right.2.function.is_none()
-                    || left.2.function == right.2.function)
+                && preparation_order(left.2, right.2, bounds, Some(left.1))?.is_eq()
+                && (left.3.mixed
+                    || right.3.mixed
+                    || left.3.function.is_none()
+                    || right.3.function.is_none()
+                    || left.3.function == right.3.function)
             {
-                return Err(refusal(Code::DuplicateKey, Some(left.0)));
+                return Err(refusal(Code::DuplicateKey, Some(left.1)));
             }
         }
     }
@@ -394,10 +465,17 @@ fn integer_operands(
     parts: &ProgramParts,
     node: &Expression,
     children: &[ExpressionId],
+    bounds: &Bounds,
 ) -> Result<(), ProgramRefusal> {
     let order = matches!(node.operation, Operation::IntegerOrder { .. });
     if if order {
-        !parts.types.same_type(&node.value_type, &ValueType::Boolean)
+        !same_type(
+            parts,
+            &node.value_type,
+            &ValueType::Boolean,
+            bounds,
+            &node.key,
+        )?
     } else {
         !matches!(node.value_type, ValueType::Integer | ValueType::Int(_))
     } {
@@ -416,23 +494,37 @@ fn boolean_operands(
     parts: &ProgramParts,
     node: &Expression,
     arguments: &[ExpressionId],
+    bounds: &Bounds,
 ) -> Result<(), ProgramRefusal> {
-    if !parts.types.same_type(&ValueType::Boolean, &node.value_type) {
+    if !same_type(
+        parts,
+        &ValueType::Boolean,
+        &node.value_type,
+        bounds,
+        &node.key,
+    )? {
         return Err(refusal(Code::TypeMismatch, Some(&node.key)));
     }
     for id in arguments {
         let argument = expression(parts, *id, &node.key)?;
-        if !parts
-            .types
-            .same_type(&ValueType::Boolean, &argument.value_type)
-        {
+        if !same_type(
+            parts,
+            &ValueType::Boolean,
+            &argument.value_type,
+            bounds,
+            &node.key,
+        )? {
             return Err(refusal(Code::TypeMismatch, Some(&node.key)));
         }
     }
     Ok(())
 }
 
-fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
+fn validate_layout(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
     let layout = &parts.layout;
     let invalid = || refusal(Code::InvalidLayout, Some(&layout.root));
     if layout.package_lock.is_empty()
@@ -458,15 +550,23 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     {
         return Err(invalid());
     }
-    let unit_id = parts
-        .types
-        .units()
-        .ids()
-        .find(|id| id.declared_key() == Some(&layout.tick_unit))
-        .ok_or_else(invalid)?;
+    let mut unit_id = None;
+    for id in parts.types.units().ids() {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&layout.tick_unit)))?;
+        if id.declared_key() == Some(&layout.tick_unit) {
+            unit_id = Some(id);
+            break;
+        }
+    }
+    let unit_id = unit_id.ok_or_else(invalid)?;
     let Some(QuantityUnit::Declared(unit)) = parts.types.units().get(unit_id) else {
         return Err(invalid());
     };
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&layout.tick_unit)))?;
     if unit.dimension_node() != layout.time_dimension {
         return Err(invalid());
     }
@@ -474,6 +574,9 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
         let [left, right] = pair else {
             return Err(invalid());
         };
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&left.owner)))?;
         if left.owner >= right.owner {
             return Err(invalid());
         }
@@ -487,15 +590,19 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     ] {
         parts
             .types
-            .try_check_type(&binding.value_type)
+            .try_check_type(&binding.value_type, bounds, storage)
             .map_err(|error| type_refusal(error, Some(&binding.key)))?;
     }
     for binding in [&layout.state, &layout.inputs, &layout.scope] {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, Some(&binding.key)))?;
         if binding.value_type != ValueType::Composite(binding.key.clone())
             || !matches!(
                 parts
                     .types
-                    .composite(binding.key.clone())
+                    .composite(&binding.key, bounds, storage)
+                    .map_err(|stop| ProgramRefusal::stopped(stop, Some(&binding.key)))?
                     .map(|declaration| declaration.shape()),
                 Some(CompositeShape::Record(_))
             )
@@ -503,7 +610,7 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
             return Err(refusal(Code::TypeMismatch, Some(&binding.key)));
         }
     }
-    validate_state(parts)?;
+    validate_state(parts, bounds, storage)?;
     let ValueType::Collection(results) = &layout.results.value_type else {
         return Err(invalid());
     };
@@ -513,12 +620,16 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     let ValueType::Composite(tuple_key) = &layout.step_result.value_type else {
         return Err(invalid());
     };
+    bounds
+        .poll()
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(tuple_key)))?;
     if tuple_key != &layout.step_result.key {
         return Err(invalid());
     }
     let Some(CompositeShape::Tuple(positions)) = parts
         .types
-        .composite(tuple_key.clone())
+        .composite(tuple_key, bounds, storage)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(tuple_key)))?
         .map(|declaration| declaration.shape())
     else {
         return Err(invalid());
@@ -526,62 +637,73 @@ fn validate_layout(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
     let [state_position, results_position] = positions.as_slice() else {
         return Err(invalid());
     };
-    if !parts
-        .types
-        .same_type(state_position, &layout.state.value_type)
-        || !parts
-            .types
-            .same_type(results_position, &layout.results.value_type)
-    {
+    if !same_type(
+        parts,
+        state_position,
+        &layout.state.value_type,
+        bounds,
+        &layout.step_result.key,
+    )? || !same_type(
+        parts,
+        results_position,
+        &layout.results.value_type,
+        bounds,
+        &layout.step_result.key,
+    )? {
         return Err(invalid());
     }
     let state = &layout.state.value_type;
     let result = &layout.step_result.value_type;
     let entries = layout.entries;
-    let signatures: [(FunctionId, &[ValueType], &ValueType); 4] = [
+    let integer_type = ValueType::Integer;
+    let signatures: [(FunctionId, &[&ValueType], &ValueType); 4] = [
         (entries.init, &[], state),
         (
             entries.on_event,
-            &[
-                state.clone(),
-                ValueType::Integer,
-                layout.inputs.value_type.clone(),
-            ],
+            &[state, &integer_type, &layout.inputs.value_type],
             result,
         ),
         (
             entries.on_watermark,
-            &[
-                state.clone(),
-                ValueType::Integer,
-                layout.scope.value_type.clone(),
-            ],
+            &[state, &integer_type, &layout.scope.value_type],
             result,
         ),
-        (entries.on_gap, &[state.clone(), ValueType::Integer], result),
+        (entries.on_gap, &[state, &integer_type], result),
     ];
     for (entry, parameters, expected_result) in signatures {
         let function = parts.functions.get(entry.0).ok_or_else(invalid)?;
-        if function.parameters.len() != parameters.len()
-            || !function
-                .parameters
-                .iter()
-                .zip(parameters)
-                .all(|(actual, expected)| parts.types.same_type(actual, expected))
-            || !parts.types.same_type(&function.result, expected_result)
-        {
+        if function.parameters.len() != parameters.len() {
+            return Err(refusal(Code::TypeMismatch, Some(&function.key)));
+        }
+        for (actual, expected) in function.parameters.iter().zip(parameters) {
+            if !same_type(parts, actual, expected, bounds, &function.key)? {
+                return Err(refusal(Code::TypeMismatch, Some(&function.key)));
+            }
+        }
+        if !same_type(
+            parts,
+            &function.result,
+            expected_result,
+            bounds,
+            &function.key,
+        )? {
             return Err(refusal(Code::TypeMismatch, Some(&function.key)));
         }
     }
     Ok(())
 }
 
-fn validate_state(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
+fn validate_state(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), ProgramRefusal> {
     let state = &parts.layout.state;
     let invalid = || refusal(Code::TypeMismatch, Some(&state.key));
     let Some(CompositeShape::Record(fields)) = parts
         .types
-        .composite(state.key.clone())
+        .composite(&state.key, bounds, storage)
+        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&state.key)))?
         .map(|declaration| declaration.shape())
     else {
         return Err(invalid());
@@ -597,13 +719,19 @@ fn validate_state(parts: &ProgramParts) -> Result<(), ProgramRefusal> {
         || activations.name() != "activations"
         || event_position.name() != "event_position"
         || buffers.len() != parts.layout.buffers.len()
-        || [now, history_start, event_position].iter().any(|field| {
-            !parts
-                .types
-                .same_type(field.value_type(), &ValueType::Integer)
-        })
     {
         return Err(invalid());
+    }
+    for field in [now, history_start, event_position] {
+        if !same_type(
+            parts,
+            field.value_type(),
+            &ValueType::Integer,
+            bounds,
+            &state.key,
+        )? {
+            return Err(invalid());
+        }
     }
     for (index, field) in buffers.iter().enumerate() {
         let Some(suffix) = field.name().strip_prefix("buffer_") else {
@@ -752,31 +880,55 @@ fn operands(
     Ok(())
 }
 
-fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, ProgramRefusal> {
-    let mut colors = Vec::new();
-    colors
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+fn validate_expression_graph(
+    parts: &ProgramParts,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(Vec<BindingOwner>, StorageLease), ProgramRefusal> {
+    let mut color_scratch = preparation_lease(storage, None)?;
+    let mut colors = preparation_vec(parts.expressions.len(), &mut color_scratch, None)?;
     colors.resize(parts.expressions.len(), 0_u8);
-    let mut owners = Vec::new();
-    owners
-        .try_reserve_exact(parts.expressions.len())
-        .map_err(|_| refusal(Code::Storage, None))?;
+    let mut owner_scratch = preparation_lease(storage, None)?;
+    let mut owners = preparation_vec(parts.expressions.len(), &mut owner_scratch, None)?;
     owners.resize(parts.expressions.len(), BindingOwner::NONE);
+    let mut pending_scratch = preparation_lease(storage, None)?;
     let mut pending = Vec::new();
+    let push = |pending: &mut Vec<_>, lease: &mut StorageLease, item, node: Option<&NodeKey>| {
+        bounds
+            .poll()
+            .map_err(|stop| ProgramRefusal::stopped(stop, node))?;
+        if pending.len() == pending.capacity() {
+            let capacity = pending
+                .capacity()
+                .max(1)
+                .checked_mul(2)
+                .ok_or_else(|| preparation_capacity(node))?;
+            reserve_preparation(pending, lease, capacity, node)?;
+        }
+        pending.push(item);
+        Ok::<(), ProgramRefusal>(())
+    };
     for root in 0..parts.expressions.len() {
+        bounds.poll().map_err(|stop| {
+            ProgramRefusal::stopped(stop, parts.expressions.get(root).map(|node| &node.key))
+        })?;
         if colors.get(root) == Some(&2) {
             continue;
         }
-        pending
-            .try_reserve(1)
-            .map_err(|_| refusal(Code::Storage, None))?;
-        pending.push((ExpressionId(root), false));
+        push(
+            &mut pending,
+            &mut pending_scratch,
+            (ExpressionId(root), false),
+            parts.expressions.get(root).map(|node| &node.key),
+        )?;
         while let Some((id, leaving)) = pending.pop() {
             let value = parts
                 .expressions
                 .get(id.0)
                 .ok_or_else(|| refusal(Code::InvalidReference, None))?;
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
             if leaving {
                 let mut binding = match &value.operation {
                     Operation::Argument { function, .. } => BindingOwner::one(*function, false),
@@ -794,6 +946,9 @@ fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, 
                     _ => BindingOwner::NONE,
                 };
                 operands(value, |child| {
+                    bounds
+                        .poll()
+                        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&value.key)))?;
                     let owner = owners
                         .get(child.0)
                         .ok_or_else(|| refusal(Code::InvalidReference, Some(&value.key)))?;
@@ -818,51 +973,57 @@ fn validate_expression_graph(parts: &ProgramParts) -> Result<Vec<BindingOwner>, 
                 return Err(refusal(Code::ExpressionCycle, Some(&value.key)));
             }
             *color = 1;
-            pending
-                .try_reserve(1)
-                .map_err(|_| refusal(Code::Storage, Some(&value.key)))?;
-            pending.push((id, true));
+            push(
+                &mut pending,
+                &mut pending_scratch,
+                (id, true),
+                Some(&value.key),
+            )?;
             operands(value, |child| {
-                pending
-                    .try_reserve(1)
-                    .map_err(|_| refusal(Code::Storage, Some(&value.key)))?;
-                pending.push((child, false));
-                Ok(())
+                push(
+                    &mut pending,
+                    &mut pending_scratch,
+                    (child, false),
+                    Some(&value.key),
+                )
             })?;
         }
     }
-    Ok(owners)
+    Ok((owners, owner_scratch))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{IllTyped, IllTypedCause};
-    use filament_semantic_value::declaration::{StorageRequest, StorageUnit};
+    use filament_exact::{
+        CancelCause, IllTyped, IllTypedCause, Needed, PhysicalStop, Stop, StorageClass,
+    };
+    use filament_semantic_value::declaration::EnvironmentError;
     use ix_trace_rs::trace;
 
     #[trace("TC-200", "FR-276-AC-14")]
     #[test]
-    fn native_type_projection_preserves_class_unit_and_amount() {
-        for request in [
-            StorageRequest::new(7, StorageUnit::Bytes),
-            StorageRequest::new(19, StorageUnit::AdditionalElements),
+    fn native_type_projection_preserves_stop_cause() {
+        for stop in [
+            Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: 6,
+                requested: Needed::Exact(7),
+            }),
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 19,
+            }),
+            Stop::Cancelled {
+                cause: CancelCause::Deadline,
+            },
         ] {
-            for (error, expected) in [
-                (
-                    TypeCheckError::Allocation(request),
-                    EnvironmentFailure::Allocation(request),
-                ),
-                (
-                    TypeCheckError::Capacity(request),
-                    EnvironmentFailure::Capacity(request),
-                ),
-            ] {
-                let refusal = type_refusal(error, None);
-                assert_eq!(refusal.code, Code::Membership);
-                assert_eq!(refusal.node, None);
-                assert_eq!(refusal.membership_failure, Some(expected));
-            }
+            let refusal = type_refusal(TypeCheckError::Stopped(stop.clone()), None);
+            assert_eq!(refusal.code, Code::Membership);
+            assert_eq!(refusal.node, None);
+            assert_eq!(
+                refusal.membership_failure,
+                Some(EnvironmentError::Stopped(stop))
+            );
         }
         for cause in [
             IllTypedCause::TypeMismatch,

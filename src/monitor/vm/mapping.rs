@@ -3,11 +3,11 @@
 
 use super::{
     broken, resolve, ActiveBinding, Broken, ExpressionId, Failure, Frame, Machine, Operand,
-    Operation, Outcome, Program, Projection, Resources, Scope, Site, StepResourceStop, Value,
+    Operation, Program, Projection, Resources, Scope, ScratchLease, Site, StepResourceStop, Value,
     ValueType,
 };
-use alloc::{boxed::Box, vec::Vec};
-use filament_exact::{Charge, ChargePoint, CollectionKind, CollectionValue, ValueArc};
+use alloc::vec::Vec;
+use filament_exact::{CollectionKind, CollectionValue, ValueArc};
 use ix_trace_rs::implements;
 
 pub(super) struct MapState {
@@ -17,13 +17,20 @@ pub(super) struct MapState {
     next: usize,
     /// Reserved once for at most one value per source occurrence.
     results: Vec<Value>,
+    lease: ScratchLease,
     base: usize,
     previous_item: Option<ActiveBinding>,
     bound: bool,
 }
 
+impl MapState {
+    pub(super) fn expression(&self) -> ExpressionId {
+        self.expression
+    }
+}
+
 impl Machine {
-    #[implements("interface-010-AC-4")]
+    #[implements("interface-010-AC-4", "interface-010-AC-3")]
     pub(super) fn map_start(
         &mut self,
         program: &Program,
@@ -37,15 +44,15 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        let Value::Collection(source) = resolve(
+        let source = resolve(
             program,
             supplied,
             &self.projections,
             &self.computed,
             source,
             site,
-        )?
-        else {
+        )?;
+        let Value::Collection(source) = source else {
             return Err(broken(site, Broken::Projection));
         };
         if source.collection_type().kind() != CollectionKind::Sequence {
@@ -54,13 +61,15 @@ impl Machine {
         let source = ValueArc::clone(source);
         // The suspended operation retains one source owner and one result owner.
         for _ in 0..2 {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             self.active_folds = self
                 .active_folds
                 .checked_add(1)
-                .ok_or_else(|| StepResourceStop::storage(1))?;
+                .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         }
-        let results = self.value_storage(source.elements().len(), resources)?;
+        resources
+            .check_occurrences(filament_exact::length_amount(source.elements().len()), site)?;
+        let (results, lease) = self.value_storage(source.elements().len(), resources, site)?;
         self.frame(
             Frame::MapNext(MapState {
                 expression,
@@ -68,6 +77,7 @@ impl Machine {
                 source,
                 next: 0,
                 results,
+                lease,
                 base: self.values.len(),
                 previous_item: None,
                 bound: false,
@@ -76,7 +86,7 @@ impl Machine {
         )
     }
 
-    #[implements("interface-010-AC-4")]
+    #[implements("interface-010-AC-4", "interface-010-AC-3")]
     pub(super) fn map_next(
         &mut self,
         program: &Program,
@@ -117,17 +127,17 @@ impl Machine {
                 .active_folds
                 .checked_sub(2)
                 .ok_or_else(|| broken(site, Broken::ValueStack))?;
-            let outcome = filament_exact::form(result_type, state.results, &mut resources.scalar);
+            drop(state.lease);
+            let outcome = filament_exact::form(
+                result_type,
+                state.results,
+                &resources.bounds,
+                &resources.storage,
+            );
             return self.computed_result(outcome, site, resources);
         }
-        resources
-            .scalar
-            .charge(Charge::new(ChargePoint::CollectionVisit))
-            .map_err(|cause| Failure::Scalar {
-                site,
-                outcome: Box::new(Outcome::Incomplete(cause)),
-            })?;
-        self.slot(resources)?;
+        resources.poll(site)?;
+        self.slot(resources, site)?;
         let projection = self.projections.len();
         self.projections.push(Projection::Sequence {
             owner: ValueArc::clone(&state.source),
@@ -150,7 +160,7 @@ impl Machine {
                 operand,
             });
         } else {
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             state.previous_item =
                 self.activate(item_slot, operand, state.scope.invocation, site)?;
             state.bound = true;
@@ -158,7 +168,7 @@ impl Machine {
         state.next = state
             .next
             .checked_add(1)
-            .ok_or_else(|| StepResourceStop::storage(1))?;
+            .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         let scope = state.scope;
         self.frame(Frame::MapBody(state), resources)?;
         self.frame(
@@ -209,15 +219,17 @@ impl Machine {
                     resources,
                 )?;
             }
-            let value = resolve(
-                program,
-                supplied,
-                &self.projections,
-                &self.computed,
-                operand,
+            let value = resources.copy_value(
+                resolve(
+                    program,
+                    supplied,
+                    &self.projections,
+                    &self.computed,
+                    operand,
+                    site,
+                )?,
                 site,
-            )?
-            .clone();
+            )?;
             state.results.push(value);
         } else {
             let Value::Boolean(keep) = resolve(
@@ -236,12 +248,14 @@ impl Machine {
                     .next
                     .checked_sub(1)
                     .ok_or_else(|| broken(site, Broken::Address))?;
-                let value = state
-                    .source
-                    .elements()
-                    .get(position)
-                    .ok_or_else(|| broken(site, Broken::Address))?
-                    .clone();
+                let value = resources.copy_value(
+                    state
+                        .source
+                        .elements()
+                        .get(position)
+                        .ok_or_else(|| broken(site, Broken::Address))?,
+                    site,
+                )?;
                 state.results.push(value);
             }
         }

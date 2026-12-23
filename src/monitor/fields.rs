@@ -2,9 +2,13 @@
 //! Resolve only requested record declarations, retaining private slot addresses.
 
 use alloc::vec::Vec;
-use filament_exact::{MemberOwner, Presence};
+use filament_exact::{Bounds, MemberOwner, NodeRankTable, Presence, StorageBudget, StorageLease};
 use filament_semantic_value::declaration::CompositeShape;
 
+use super::program::{
+    preparation_lease, preparation_order, preparation_rank, preparation_search, preparation_sort,
+    preparation_vec,
+};
 use super::{ExpressionId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode as Code};
 
 pub(super) struct Fields {
@@ -16,50 +20,117 @@ fn refusal(parts: &ProgramParts, index: usize, code: Code) -> ProgramRefusal {
         code,
         node: parts.expressions.get(index).map(|node| node.key.clone()),
         membership_failure: None,
+        storage_failure: None,
     }
 }
 
 impl Fields {
-    pub(super) fn prepare(parts: &ProgramParts) -> Result<Self, ProgramRefusal> {
-        let mut positions = Vec::new();
-        let mut requests = Vec::new();
-        positions
-            .try_reserve_exact(parts.expressions.len())
-            .map_err(|_| refusal(parts, 0, Code::Storage))?;
+    pub(super) fn prepare(
+        parts: &ProgramParts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        retained: &mut StorageLease,
+    ) -> Result<Self, ProgramRefusal> {
+        let mut positions = preparation_vec(parts.expressions.len(), retained, None)?;
         positions.resize(parts.expressions.len(), None);
-        requests
-            .try_reserve_exact(parts.expressions.len())
-            .map_err(|_| refusal(parts, 0, Code::Storage))?;
+        let mut scratch = preparation_lease(storage, None)?;
+        let mut requests = preparation_vec(parts.expressions.len(), &mut scratch, None)?;
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             if let Operation::RecordField { member, .. } = &node.operation {
-                requests.push((member, index));
+                let MemberOwner::Node(owner) = member.owner() else {
+                    return Err(refusal(parts, index, Code::InvalidReference));
+                };
+                requests.push((0_usize, owner, member.member(), index));
             }
         }
-        requests.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let ranks = NodeRankTable::build_bounded(
+            requests.iter().map(|request| request.1),
+            requests.len(),
+            bounds,
+            storage,
+        )
+        .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+        for request in &mut requests {
+            request.0 = preparation_rank(&ranks, request.1, bounds)?;
+        }
+        drop(ranks);
+        preparation_sort(&mut requests, |left, right| {
+            bounds.poll().map_err(|stop| {
+                ProgramRefusal::stopped(stop, parts.expressions.get(left.3).map(|node| &node.key))
+            })?;
+            let rank = left.0.cmp(&right.0);
+            if !rank.is_eq() {
+                return Ok(rank);
+            }
+            preparation_order(
+                left.2.as_bytes(),
+                right.2.as_bytes(),
+                bounds,
+                parts.expressions.get(left.3).map(|node| &node.key),
+            )
+        })?;
         let mut remaining = requests.as_slice();
-        while let Some((first, index)) = remaining.first() {
-            let end = remaining.partition_point(|(member, _)| member.owner() == first.owner());
+        while let Some((rank, owner, _, index)) = remaining.first() {
+            let mut end = 0_usize;
+            for (candidate, _, _, index) in remaining {
+                bounds.poll().map_err(|stop| {
+                    ProgramRefusal::stopped(
+                        stop,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?;
+                if candidate != rank {
+                    break;
+                }
+                end = end
+                    .checked_add(1)
+                    .ok_or_else(|| super::program::preparation_capacity(None))?;
+            }
             let (group, rest) = remaining.split_at(end);
-            let MemberOwner::Node(owner) = first.owner() else {
-                return Err(refusal(parts, *index, Code::InvalidReference));
-            };
             let declaration = parts
                 .types
-                .composite(owner.clone())
+                .composite(owner, bounds, storage)
+                .map_err(|stop| {
+                    ProgramRefusal::stopped(
+                        stop,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?
                 .ok_or_else(|| refusal(parts, *index, Code::TypeMismatch))?;
             let CompositeShape::Record(fields) = declaration.shape() else {
                 return Err(refusal(parts, *index, Code::TypeMismatch));
             };
-            let mut ordered = Vec::new();
-            ordered
-                .try_reserve_exact(fields.len())
-                .map_err(|_| refusal(parts, *index, Code::Storage))?;
+            let source = parts.expressions.get(*index).map(|node| &node.key);
+            let mut group_scratch = preparation_lease(storage, source)?;
+            let mut ordered = preparation_vec(fields.len(), &mut group_scratch, source)?;
             ordered.extend(fields.iter().enumerate());
-            ordered.sort_unstable_by(|left, right| left.1.name().cmp(right.1.name()));
-            for (member, index) in group {
-                let found = ordered
-                    .binary_search_by(|(_, field)| field.name().cmp(member.member()))
-                    .map_err(|_| refusal(parts, *index, Code::InvalidReference))?;
+            preparation_sort(&mut ordered, |left, right| {
+                preparation_order(
+                    left.1.name().as_bytes(),
+                    right.1.name().as_bytes(),
+                    bounds,
+                    source,
+                )
+            })?;
+            for (_, _, member, index) in group {
+                bounds.poll().map_err(|stop| {
+                    ProgramRefusal::stopped(
+                        stop,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?;
+                let found = preparation_search(&ordered, |(_, field)| {
+                    preparation_order(
+                        field.name().as_bytes(),
+                        member.as_bytes(),
+                        bounds,
+                        parts.expressions.get(*index).map(|node| &node.key),
+                    )
+                })?
+                .ok_or_else(|| refusal(parts, *index, Code::InvalidReference))?;
                 let (position, field) = ordered
                     .get(found)
                     .ok_or_else(|| refusal(parts, *index, Code::InvalidReference))?;
@@ -68,7 +139,10 @@ impl Fields {
                     .get(*index)
                     .ok_or_else(|| refusal(parts, *index, Code::InvalidReference))?;
                 if field.presence() != Presence::Required
-                    || !parts.types.same_type(field.value_type(), &node.value_type)
+                    || !parts
+                        .types
+                        .same_type(field.value_type(), &node.value_type, bounds)
+                        .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?
                 {
                     return Err(refusal(parts, *index, Code::TypeMismatch));
                 }

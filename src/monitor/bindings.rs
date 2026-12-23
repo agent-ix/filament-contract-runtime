@@ -3,8 +3,9 @@
 
 use alloc::vec::Vec;
 
-use filament_exact::ValueType;
+use filament_exact::{Bounds, StorageBudget, StorageLease, ValueType};
 
+use super::program::{preparation_capacity, preparation_lease, preparation_vec};
 use super::{ExpressionId, LocalId, Operation, ProgramParts, ProgramRefusal, ProgramRefusalCode};
 
 #[derive(Clone, Copy)]
@@ -60,25 +61,24 @@ fn invalid(parts: &ProgramParts, expression: usize) -> ProgramRefusal {
             .get(expression)
             .map(|value| value.key.clone()),
         membership_failure: None,
-    }
-}
-
-fn storage() -> ProgramRefusal {
-    ProgramRefusal {
-        code: ProgramRefusalCode::Storage,
-        node: None,
-        membership_failure: None,
+        storage_failure: None,
     }
 }
 
 impl Bindings {
-    pub(super) fn prepare(parts: &ProgramParts) -> Result<Self, ProgramRefusal> {
-        let mut counts = Vec::new();
-        counts
-            .try_reserve_exact(parts.functions.len())
-            .map_err(|_| storage())?;
+    pub(super) fn prepare(
+        parts: &ProgramParts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        retained: &mut StorageLease,
+    ) -> Result<Self, ProgramRefusal> {
+        let mut scratch = preparation_lease(storage, None)?;
+        let mut counts = preparation_vec(parts.functions.len(), &mut scratch, None)?;
         counts.resize(parts.functions.len(), 0_usize);
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             for (binding, _) in declarations(&node.operation, ExpressionId(index))
                 .into_iter()
                 .flatten()
@@ -86,24 +86,38 @@ impl Bindings {
                 let count = counts
                     .get_mut(binding.function.0)
                     .ok_or_else(|| invalid(parts, index))?;
-                *count = count.checked_add(1).ok_or_else(storage)?;
+                *count = count
+                    .checked_add(1)
+                    .ok_or_else(|| preparation_capacity(Some(&node.key)))?;
             }
         }
-        let mut offsets = Vec::new();
-        offsets
-            .try_reserve_exact(counts.len().checked_add(1).ok_or_else(storage)?)
-            .map_err(|_| storage())?;
+        let mut offsets = preparation_vec(
+            counts
+                .len()
+                .checked_add(1)
+                .ok_or_else(|| preparation_capacity(None))?,
+            retained,
+            None,
+        )?;
         offsets.push(0_usize);
         let mut total = 0_usize;
         for count in counts {
-            total = total.checked_add(count).ok_or_else(storage)?;
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, None))?;
+            total = total
+                .checked_add(count)
+                .ok_or_else(|| preparation_capacity(None))?;
             offsets.push(total);
         }
-        let mut values = Vec::new();
-        values.try_reserve_exact(total).map_err(|_| storage())?;
+        drop(scratch);
+        let mut values = preparation_vec(total, retained, None)?;
         values.resize(total, None);
         let mut result = Self { offsets, values };
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             for (binding, value) in declarations(&node.operation, ExpressionId(index))
                 .into_iter()
                 .flatten()
@@ -119,6 +133,9 @@ impl Bindings {
             }
         }
         for (index, node) in parts.expressions.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(|stop| ProgramRefusal::stopped(stop, Some(&node.key)))?;
             if let Operation::Local(binding) = node.operation {
                 if result.resolve(binding).is_none() {
                     return Err(invalid(parts, index));

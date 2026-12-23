@@ -12,9 +12,12 @@ const IMPORTED: &[&str] = &[
     "compare_ieee",
     "IeeeComparison",
     "IeeeValue",
-    "Meter",
+    "Bounds",
+    "Cancel",
+    "StorageBudget",
+    "StorageClass",
     "Outcome",
-    "ScalarLimits",
+    "ValueLimits",
     "EXACT_UNLIMITED",
 ];
 

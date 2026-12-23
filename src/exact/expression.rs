@@ -5,28 +5,24 @@
 //! AD-002 controls this runtime function boundary. Generated code supplies
 //! resumable body states; this crate does not derive purity, termination or
 //! definedness. Admission checks the declarations and upstream-discharge
-//! marker before any package becomes callable or any meter is charged.
-//!
-//! [`plan_call`] and [`plan_evaluation`] validate inputs without a [`Meter`].
-//! An admitted `function.call` consumes one work unit before its body starts.
-//! The scheduler owns suspended body states in a heap vector and invokes one
-//! transition at a time. A transition can request a child call or return;
-//! it cannot synchronously invoke another checked function. The shared meter
-//! uses a [`RefCell`] and a conflicting mutable borrow yields a typed refusal.
+//! marker before any package becomes callable. Calls share one immutable bounds
+//! policy and one live storage owner. The scheduler admits suspended states
+//! before constructing them and polls cancellation between transitions.
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
+use core::mem::size_of;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use filament_exact::{
-    Charge, ChargePoint, CheckedInvariantCause, DecimalLoss, FieldValue, IeeeExactLoss, IeeeFlags,
-    IllTypedCause, Integer, Meter, Outcome, Refusal, Value, ValueType,
+    Bounds, CheckedInvariantCause, DecimalLoss, FieldValue, IeeeExactLoss, IeeeFlags,
+    IllTypedCause, Needed, Outcome, PhysicalStop, Refusal, SemanticStop, Stop, StorageBudget,
+    StorageLease, Value, ValueType,
 };
 use filament_semantic_value::declaration::{TypeCheckError, TypeEnvironment};
 use filament_semantic_value::object_closure::ObjectClosure;
-use filament_semantic_value::stop::{outcome_from_stop, Stop};
 use ix_trace_rs::implements;
 
 use crate::scalar::{IeeeItemRequirement, IntegerDivisionConsumer};
@@ -53,7 +49,7 @@ pub enum CheckMode {
     Kernel,
 }
 
-/// The source of [`CheckedPackage::id`]: a monotonic counter stamped once per
+/// The source of the checked package identity: a monotonic counter stamped once per
 /// [`PackageDeclarations::check`] call. `thumbv7em-none-eabi` has
 /// compare-and-swap, so `AtomicUsize` is available at this crate's MSRV
 /// (1.98.1) on the governed target; `Ordering::Relaxed` is enough because the
@@ -69,7 +65,7 @@ pub enum CheckMode {
 /// realistic package count," not "never repeats."
 static NEXT_PACKAGE_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// A checking node budget. Calls are bounded by work fuel, not depth.
+/// A checking node budget.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct CheckingLimits {
     nodes: u64,
@@ -95,7 +91,100 @@ impl Default for CheckingLimits {
 }
 
 /// A generated factory for one owned, resumable invocation state.
-pub type Body = Box<dyn Fn(Vec<Value>) -> Box<dyn BodyState>>;
+///
+/// The producer declares the maximum additional owned storage for live locals
+/// and pending child arguments/results that is not included in the concrete
+/// state or the received argument vector. This reservation remains held
+/// throughout the invocation, including when the state is suspended.
+pub struct Body {
+    state_bytes: usize,
+    additional_bytes: u64,
+    factory: Box<dyn Fn(Vec<Value>) -> Result<Box<dyn BodyState>, Stop>>,
+}
+
+impl Body {
+    /// Declare a resumable body with a bounded auxiliary storage footprint.
+    /// The concrete state allocation is included automatically. The factory
+    /// and transitions must fit their declared extra storage.
+    #[implements("FR-273-AC-9")]
+    pub fn new<S, F>(additional_bytes: u64, factory: F) -> Self
+    where
+        S: BodyState + 'static,
+        F: Fn(Vec<Value>) -> S + 'static,
+    {
+        Self {
+            state_bytes: size_of::<S>(),
+            additional_bytes,
+            factory: Box::new(move |arguments| {
+                trybox::or_drop(factory(arguments))
+                    .map(|state| state as Box<dyn BodyState>)
+                    .map_err(|_| allocation_stop(size_of::<S>()))
+            }),
+        }
+    }
+
+    #[implements("FR-273-AC-2", "FR-273-AC-9")]
+    fn start<'a>(
+        &self,
+        arguments: Vec<Value>,
+        result: &'a ValueType,
+        storage: &StorageBudget,
+    ) -> Result<ActiveState<'a>, Stop> {
+        let argument_bytes = allocation_bytes::<Value>(arguments.capacity())?;
+        let amount = self
+            .additional_bytes
+            .checked_add(filament_exact::length_amount(self.state_bytes))
+            .and_then(|size| size.checked_add(filament_exact::length_amount(argument_bytes)))
+            .ok_or_else(capacity_stop)?;
+        let lease = storage.reserve(amount)?;
+        let state = (self.factory)(arguments)?;
+        Ok(ActiveState {
+            state,
+            result,
+            _lease: lease,
+        })
+    }
+}
+
+struct ActiveState<'a> {
+    state: Box<dyn BodyState>,
+    result: &'a ValueType,
+    _lease: StorageLease,
+}
+
+fn capacity_stop() -> Stop {
+    Stop::Physical(PhysicalStop::Capacity {
+        requested: Needed::Unrepresentable,
+    })
+}
+
+fn allocation_stop(requested_bytes: usize) -> Stop {
+    Stop::Physical(PhysicalStop::Allocation { requested_bytes })
+}
+
+fn allocation_bytes<T>(count: usize) -> Result<usize, Stop> {
+    count.checked_mul(size_of::<T>()).ok_or_else(capacity_stop)
+}
+
+/// Admit the actual live vector capacity before growing it.
+#[implements("FR-006-AC-3", "FR-273-AC-9")]
+fn push_admitted<T>(values: &mut Vec<T>, lease: &mut StorageLease, value: T) -> Result<(), Stop> {
+    reserve_next(values, lease)?;
+    values.push(value);
+    Ok(())
+}
+
+fn reserve_next<T>(values: &mut Vec<T>, lease: &mut StorageLease) -> Result<(), Stop> {
+    if values.len() == values.capacity() {
+        let count = values.len().checked_add(1).ok_or_else(capacity_stop)?;
+        let bytes = allocation_bytes::<T>(count)?;
+        lease.resize(filament_exact::length_amount(bytes))?;
+        values
+            .try_reserve_exact(1)
+            .map_err(|_| allocation_stop(bytes))?;
+    }
+    Ok(())
+}
 
 /// One transition from a generated function body.
 pub enum BodyStep {
@@ -196,7 +285,7 @@ fn location_at(origin: Origin) -> Location {
 }
 
 /// Why [`PackageDeclarations::check`] or [`CheckedPackage::check_expression`]
-/// refuses, before any charge.
+/// refuses, before body execution.
 ///
 /// This crate does not derive purity, termination or definedness itself
 /// (AD-002): that proof stays entirely in the authority's own
@@ -231,7 +320,7 @@ pub enum CheckCause {
     /// A declared parameter or result type is not admitted by the package's
     /// [`TypeEnvironment`].
     IllTyped(IllTypedCause),
-    /// Native reservation failure from the shared declared-type walk.
+    /// Typed operating stop from the shared declared-type walk.
     /// Semantic `Refused` errors are projected to [`Self::IllTyped`].
     TypeCheck(TypeCheckError),
     /// Two functions share one name: `call` could not tell which is meant.
@@ -250,12 +339,11 @@ pub enum CheckCause {
 }
 
 impl From<TypeCheckError> for CheckCause {
+    #[implements("FR-273-AC-14")]
     fn from(error: TypeCheckError) -> Self {
         match error {
             TypeCheckError::Refused(refusal) => Self::IllTyped(refusal.cause),
-            native @ (TypeCheckError::Allocation(_) | TypeCheckError::Capacity(_)) => {
-                Self::TypeCheck(native)
-            }
+            native @ TypeCheckError::Stopped(_) => Self::TypeCheck(native),
         }
     }
 }
@@ -271,15 +359,18 @@ pub struct CheckRefusal {
 
 impl PackageDeclarations {
     /// Admit this package under `mode`, or refuse every violation found.
-    /// Admission never charges: this happens once, before any package is
-    /// callable (FR-273-AC-1). A native type-walk reservation failure stops
+    /// Admission happens once, before any package is
+    /// callable (FR-273-AC-1). A resource or cancellation stop during type checking stops
     /// checking immediately, after any earlier semantic refusals, without
     /// allocating its diagnostic. Preparing ordinary diagnostics before that
     /// walk retains the existing allocation contract.
+    #[implements("FR-273-AC-1", "FR-273-AC-14")]
     pub fn check(
         self,
         mode: CheckMode,
         _limits: CheckingLimits,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<CheckedPackage, Vec<CheckRefusal>> {
         if matches!(mode, CheckMode::Kernel) {
             return Err(alloc::vec![CheckRefusal {
@@ -337,7 +428,7 @@ impl PackageDeclarations {
                 // a copy of the function name.
                 refusals.reserve(1);
                 let location = location();
-                if let Err(error) = self.types.try_check_type(value_type) {
+                if let Err(error) = self.types.try_check_type(value_type, bounds, storage) {
                     let native = !matches!(error, TypeCheckError::Refused(_));
                     refusals.push(CheckRefusal {
                         location,
@@ -397,21 +488,21 @@ struct CheckedPackageFields {
 /// [`TypeEnvironment`], with its own parameters and resumable body.
 pub struct CheckedExpression {
     parameters: Vec<(String, ValueType)>,
+    result: ValueType,
     root: Body,
     /// The identity of the [`CheckedPackage`] this expression was checked
-    /// against ([`CheckedPackage::identity`], a monotonic id stamped at
+    /// against (a monotonic id stamped at
     /// [`PackageDeclarations::check`] time — see [`CheckedPackage`]'s own
     /// documentation) at [`CheckedPackage::check_expression`] time: it
     /// discriminates "checked against this package" from "checked against a
     /// different one" for as long as this owned, detachable value outlives
     /// the package's own lifetime, and survives the package being moved.
     /// [`plan_evaluation`] compares it against the package `evaluate` is
-    /// actually called on and refuses a mismatch at the plan boundary, before
-    /// any charge.
+    /// actually called on and refuses a mismatch at the plan boundary.
     package: usize,
 }
 
-/// Why a runtime input is refused, before any charge. Ported verbatim from
+/// Why a runtime input is refused, before body execution. Ported verbatim from
 /// the authority (variant names, fields and order), minus its `thiserror`
 /// derive: this crate is `no_std` and has no `std::error::Error`.
 #[non_exhaustive]
@@ -465,7 +556,7 @@ impl InputRefusal {
 /// What a completed application discarded. Ported verbatim from the
 /// authority: variant names and order.
 #[non_exhaustive]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum ValueLoss {
     /// A rounded decimal operation or conversion (FR-140).
     Decimal(DecimalLoss),
@@ -477,7 +568,7 @@ pub enum ValueLoss {
 
 /// A loss record and the expression that produced it. Ported verbatim from
 /// the authority: field names and order.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct LocatedLoss {
     /// The producing location.
     pub location: Location,
@@ -485,8 +576,7 @@ pub struct LocatedLoss {
     pub loss: ValueLoss,
 }
 
-/// A completed, undefined, refused or incomplete application. Ported
-/// verbatim from the authority: field names and order.
+/// A completed or stopped application.
 ///
 /// This crate has no AST to walk, so no producer here ever populates
 /// `location` or `losses`: a host body reports neither through [`Frame`]'s
@@ -494,7 +584,7 @@ pub struct LocatedLoss {
 /// codegen-emitted location path (tracked separately from this issue) is an
 /// additive change, not a breaking one; today `location` is always `None`
 /// and `losses` is always empty.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Evaluation {
     /// The outcome.
     pub outcome: Outcome<Value>,
@@ -507,58 +597,68 @@ pub struct Evaluation {
     pub losses: Vec<LocatedLoss>,
 }
 
-/// The events a planned call or evaluation contributes at its own root, with
-/// no charge and no body invoked. Mirrors [`filament_exact::EqualityPlan`].
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct CallPlan {
-    call_events: Integer,
-}
-
-impl CallPlan {
-    /// The number of `function.call` charges this plan's own root
-    /// contributes: exactly one for [`plan_call`] (the call itself), and
-    /// exactly zero for [`plan_evaluation`] (an expression's root is not
-    /// itself an application; FR-273's "resolved" ordering note).
-    pub fn call_events(&self) -> &Integer {
-        &self.call_events
-    }
-}
-
 #[implements("FR-273-AC-2", "FR-273-AC-3")]
 fn validate_arguments(
     parameters: &[(String, ValueType)],
     arguments: &[Value],
     objects: &ObjectClosure,
-) -> Result<(), InputRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), EvaluationRefusal> {
     if parameters.len() != arguments.len() {
         return Err(InputRefusal::Arity {
             declared: parameters.len(),
             supplied: arguments.len(),
-        });
-    }
-    for (parameter, ((_, value_type), argument)) in parameters.iter().zip(arguments).enumerate() {
-        if !value_type.admits(argument) {
-            return Err(InputRefusal::WrongValueKind { parameter });
         }
-        let mut pending: Vec<&Value> = alloc::vec![argument];
+        .into());
+    }
+    bounds.poll()?;
+    let mut pending = Vec::new();
+    let mut lease = storage.reserve(0)?;
+    for (parameter, ((_, value_type), argument)) in parameters.iter().zip(arguments).enumerate() {
+        if !value_type.admits(argument, bounds, storage)? {
+            return Err(InputRefusal::WrongValueKind { parameter }.into());
+        }
+        push_admitted(&mut pending, &mut lease, argument)?;
         while let Some(value) = pending.pop() {
+            bounds.poll()?;
             match value {
                 Value::Reference(reference) => {
                     if !objects.contains(reference) {
-                        return Err(InputRefusal::DanglingReference { parameter });
+                        return Err(InputRefusal::DanglingReference { parameter }.into());
                     }
                 }
-                Value::Option(option) => pending.extend(option.payload()),
-                Value::Composite(composite) => {
-                    pending.extend(composite.slots().iter().filter_map(|slot| match slot {
-                        FieldValue::Present(value) => Some(value),
-                        FieldValue::Absent | FieldValue::Null => None,
-                    }));
+                Value::Option(option) => {
+                    if let Some(child) = option.payload() {
+                        push_admitted(&mut pending, &mut lease, child)?;
+                    }
                 }
-                Value::Union(union) => pending.extend(union.payload()),
-                Value::Collection(collection) => pending.extend(collection.elements()),
+                Value::Composite(composite) => {
+                    for slot in composite.slots() {
+                        bounds.poll()?;
+                        if let FieldValue::Present(child) = slot {
+                            push_admitted(&mut pending, &mut lease, child)?;
+                        }
+                    }
+                }
+                Value::Union(union) => {
+                    for child in union.payload() {
+                        bounds.poll()?;
+                        push_admitted(&mut pending, &mut lease, child)?;
+                    }
+                }
+                Value::Collection(collection) => {
+                    for child in collection.elements() {
+                        bounds.poll()?;
+                        push_admitted(&mut pending, &mut lease, child)?;
+                    }
+                }
                 Value::Map(map) => {
-                    pending.extend(map.entries().iter().flat_map(|(key, value)| [key, value]))
+                    for (key, child) in map.entries() {
+                        bounds.poll()?;
+                        push_admitted(&mut pending, &mut lease, key)?;
+                        push_admitted(&mut pending, &mut lease, child)?;
+                    }
                 }
                 Value::Boolean(_)
                 | Value::Integer(_)
@@ -574,61 +674,41 @@ fn validate_arguments(
                 | Value::Timestamp(_)
                 | Value::Enum(_)
                 | Value::ClockReference(_)
-                | Value::UnavailableSequenceOccurrence => {}
-                Value::Population(_) => {}
+                | Value::UnavailableSequenceOccurrence
+                | Value::Population(_) => {}
             }
         }
     }
     Ok(())
 }
 
-/// Validate a would-be [`CheckedPackage::call`] with no [`Meter`] in scope:
-/// every [`InputRefusal`] is reachable here, before any charge (FR-273-AC-2,
-/// FR-273-AC-3).
+/// Validate a named call without dispatching its body. The declared input
+/// checks use the same bounds and storage as execution.
 #[implements("FR-273-AC-2", "FR-273-AC-3")]
 pub fn plan_call(
     package: &CheckedPackage,
     function: &str,
     arguments: &[Value],
     objects: &ObjectClosure,
-) -> Result<CallPlan, InputRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), EvaluationRefusal> {
     let declaration = package
         .function(function)
         .ok_or_else(|| InputRefusal::UnknownFunction(function.to_string()))?;
-    validate_arguments(&declaration.parameters, arguments, objects)?;
-    Ok(CallPlan {
-        call_events: Integer::one(),
-    })
+    validate_arguments(&declaration.parameters, arguments, objects, bounds, storage)
 }
 
-/// Why [`plan_evaluation`] refuses a would-be [`CheckedPackage::evaluate`],
-/// before any charge: either the same argument validation [`plan_call`]
-/// shares, or a [`CheckedExpression`] checked against a different
-/// [`CheckedPackage`] than the one `evaluate` is actually called on.
-///
-/// The authority's checker ties an expression to the package it type-checked
-/// it against structurally (through the AST it holds in place); this port's
-/// [`CheckedExpression`] is an owned, detachable value with no such tie, so
-/// the foreign-expression case is this port's own addition — not part of
-/// [`InputRefusal`]'s verbatim-ported vocabulary. [`CheckedPackage::evaluate`]
-/// itself still returns `Result<Evaluation, InputRefusal>` exactly as FR-273
-/// specifies: a foreign expression surfaces there as `Ok(Evaluation {
-/// outcome: Outcome::Refused(Refusal::CheckedInvariant {
-///     cause: CheckedInvariantCause::ForeignCheckedExpression,
-/// }), .. })`, decided here
-/// at the plan boundary, before any charge — never by drifting into a
-/// `Refused(CheckedInvariant { cause: ForeignCheckedExpression })` deep inside a body that silently ran against
-/// the wrong package's function table.
+/// Why a checked call or expression could not begin execution.
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EvaluationRefusal {
-    /// Shared with [`plan_call`]: the same [`InputRefusal`] argument
-    /// validation.
+    /// A declared input was not admitted.
     Input(InputRefusal),
-    /// The [`CheckedExpression`] was checked against a different
-    /// [`CheckedPackage`] than the one `evaluate`/`plan_evaluation` was
-    /// called on.
+    /// The expression belongs to another package.
     ForeignExpression,
+    /// Bounds, cancellation or storage stopped input validation.
+    Stopped(Stop),
 }
 
 impl From<InputRefusal> for EvaluationRefusal {
@@ -637,35 +717,49 @@ impl From<InputRefusal> for EvaluationRefusal {
     }
 }
 
-/// Validate a would-be [`CheckedPackage::evaluate`] with no [`Meter`] in
-/// scope: the same argument validation [`plan_call`] shares, plus the
-/// [`CheckedExpression`]-to-`package` identity check `plan_call` does not
-/// need (a named `call` already proves that binding by looking `function` up
-/// in `package`'s own table; a standalone `expression` carries no name to
-/// look up).
+impl From<Stop> for EvaluationRefusal {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
+/// Validate a standalone checked expression without dispatching its body.
 #[implements("FR-273-AC-2", "FR-273-AC-3")]
 pub fn plan_evaluation(
     package: &CheckedPackage,
     expression: &CheckedExpression,
     arguments: &[Value],
     objects: &ObjectClosure,
-) -> Result<CallPlan, EvaluationRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), EvaluationRefusal> {
     if expression.package != package.identity() {
         return Err(EvaluationRefusal::ForeignExpression);
     }
-    validate_arguments(&expression.parameters, arguments, objects)?;
-    Ok(CallPlan {
-        call_events: Integer::zero(),
-    })
+    validate_arguments(&expression.parameters, arguments, objects, bounds, storage)
 }
 
-fn charge_call(meter: &mut Meter) -> Result<(), Stop> {
-    meter.charge(Charge::new(ChargePoint::FunctionCall))?;
-    Ok(())
+#[implements("FR-278-AC-1")]
+fn checked_stop(cause: CheckedInvariantCause) -> Stop {
+    Stop::Semantic(SemanticStop::Refused(Refusal::CheckedInvariant { cause }))
 }
 
-fn checked_invariant(cause: CheckedInvariantCause) -> Outcome<Value> {
-    Outcome::Refused(Refusal::CheckedInvariant { cause })
+fn evaluation(outcome: Outcome<Value>) -> Evaluation {
+    Evaluation {
+        outcome,
+        location: None,
+        losses: Vec::new(),
+    }
+}
+
+fn validation_outcome(error: EvaluationRefusal) -> Result<Evaluation, InputRefusal> {
+    match error {
+        EvaluationRefusal::Input(refusal) => Err(refusal),
+        EvaluationRefusal::ForeignExpression => Ok(evaluation(Outcome::Stopped(checked_stop(
+            CheckedInvariantCause::ForeignCheckedExpression,
+        )))),
+        EvaluationRefusal::Stopped(stop) => Ok(evaluation(Outcome::Stopped(stop))),
+    }
 }
 
 struct ExecutionGuard<'a>(&'a Cell<bool>);
@@ -695,7 +789,7 @@ impl CheckedPackage {
     /// This package's own identity: a monotonic id stamped once at
     /// [`PackageDeclarations::check`] time, used to bind a
     /// [`CheckedExpression`] to the package that checked it. See
-    /// [`CheckedPackage::id`]'s and [`CheckedExpression`]'s own documentation
+    /// [`CheckedExpression`]'s own documentation
     /// for why this is not derived from the package's address.
     fn identity(&self) -> usize {
         self.0.id
@@ -703,144 +797,188 @@ impl CheckedPackage {
 
     /// Check a standalone expression's parameters and result type against
     /// this package's [`TypeEnvironment`].
+    #[implements("FR-273-AC-14")]
     pub fn check_expression(
         &self,
         parameters: Vec<(String, ValueType)>,
         result: ValueType,
         root: Body,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<CheckedExpression, CheckRefusal> {
         let refuse = |cause| CheckRefusal {
             location: location_at(Origin::Expression),
             cause,
         };
         for (_, value_type) in &parameters {
-            if let Err(error) = self.0.types.try_check_type(value_type) {
+            if let Err(error) = self.0.types.try_check_type(value_type, bounds, storage) {
                 return Err(refuse(error.into()));
             }
         }
-        if let Err(error) = self.0.types.try_check_type(&result) {
+        if let Err(error) = self.0.types.try_check_type(&result, bounds, storage) {
             return Err(refuse(error.into()));
         }
         Ok(CheckedExpression {
             parameters,
+            result,
             root,
             package: self.identity(),
         })
     }
 
-    /// Validate a named call, charge `function.call`, then drive its body.
+    /// Validate a named call and drive its body under the caller's bounds and
+    /// live storage owner.
+    #[implements("FR-273-AC-2", "FR-273-AC-8", "FR-273-AC-9")]
     pub fn call(
         &self,
         function: &str,
         arguments: Vec<Value>,
         objects: &ObjectClosure,
-        meter: &mut Meter,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<Evaluation, InputRefusal> {
-        plan_call(self, function, &arguments, objects)?;
+        if let Err(error) = plan_call(self, function, &arguments, objects, bounds, storage) {
+            return validation_outcome(error);
+        }
         let outcome = match self.begin() {
-            Some(_execution) => match charge_call(meter) {
-                Ok(()) => match self.function(function) {
-                    Some(declaration) => self.run((declaration.body)(arguments), objects, meter),
-                    None => checked_invariant(CheckedInvariantCause::UnknownCheckedFunction),
-                },
-                Err(stop) => outcome_from_stop(Err(stop)),
+            Some(_execution) => match self.function(function) {
+                Some(declaration) => self.run(
+                    &declaration.body,
+                    &declaration.result,
+                    arguments,
+                    objects,
+                    bounds,
+                    storage,
+                ),
+                None => {
+                    Outcome::Stopped(checked_stop(CheckedInvariantCause::UnknownCheckedFunction))
+                }
             },
-            None => checked_invariant(CheckedInvariantCause::PackageReentry),
+            None => Outcome::Stopped(checked_stop(CheckedInvariantCause::PackageReentry)),
         };
-        Ok(Evaluation {
-            outcome,
-            location: None,
-            losses: Vec::new(),
-        })
+        Ok(evaluation(outcome))
     }
 
-    /// Evaluate a standalone checked expression. Its root is not charged;
-    /// child calls requested by its body are charged in order.
+    /// Evaluate a standalone checked expression under the same contract as a call.
     pub fn evaluate(
         &self,
         expression: &CheckedExpression,
         arguments: Vec<Value>,
         objects: &ObjectClosure,
-        meter: &mut Meter,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<Evaluation, InputRefusal> {
-        match plan_evaluation(self, expression, &arguments, objects) {
-            Ok(_) => {}
-            Err(EvaluationRefusal::Input(refusal)) => return Err(refusal),
-            Err(EvaluationRefusal::ForeignExpression) => {
-                return Ok(Evaluation {
-                    outcome: Outcome::Refused(Refusal::CheckedInvariant {
-                        cause: CheckedInvariantCause::ForeignCheckedExpression,
-                    }),
-                    location: None,
-                    losses: Vec::new(),
-                });
-            }
+        if let Err(error) = plan_evaluation(self, expression, &arguments, objects, bounds, storage)
+        {
+            return validation_outcome(error);
         }
         let outcome = match self.begin() {
-            Some(_execution) => self.run((expression.root)(arguments), objects, meter),
-            None => checked_invariant(CheckedInvariantCause::PackageReentry),
+            Some(_execution) => self.run(
+                &expression.root,
+                &expression.result,
+                arguments,
+                objects,
+                bounds,
+                storage,
+            ),
+            None => Outcome::Stopped(checked_stop(CheckedInvariantCause::PackageReentry)),
         };
-        Ok(Evaluation {
-            outcome,
-            location: None,
-            losses: Vec::new(),
-        })
+        Ok(evaluation(outcome))
     }
 
-    /// Drive one generated transition at a time with suspended parents owned
-    /// by an explicit heap stack. No transition invokes another transition.
     fn run(
         &self,
-        root: Box<dyn BodyState>,
+        root: &Body,
+        result_type: &ValueType,
+        arguments: Vec<Value>,
         objects: &ObjectClosure,
-        meter: &mut Meter,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Outcome<Value> {
-        let shared_meter = RefCell::new(meter);
-        let mut states = alloc::vec![root];
+        match self.run_bounded(root, result_type, arguments, objects, bounds, storage) {
+            Ok(value) => Outcome::Completed(value),
+            Err(stop) => Outcome::Stopped(stop),
+        }
+    }
+
+    /// Drive one transition at a time. The live stack's backing allocation and
+    /// each active body state hold independent leases on the invocation owner.
+    #[implements(
+        "FR-273-AC-7",
+        "FR-273-AC-9",
+        "FR-273-AC-10",
+        "FR-273-AC-11",
+        "FR-010-AC-1",
+        "FR-010-AC-6"
+    )]
+    fn run_bounded(
+        &self,
+        root: &Body,
+        result_type: &ValueType,
+        arguments: Vec<Value>,
+        objects: &ObjectClosure,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Value, Stop> {
+        bounds.poll()?;
+        let mut states = Vec::new();
+        let mut stack_lease = storage.reserve(0)?;
+        reserve_next(&mut states, &mut stack_lease)?;
+        states.push(root.start(arguments, result_type, storage)?);
         let mut child_result = None;
+        let context = Frame {
+            objects,
+            bounds,
+            storage,
+        };
         loop {
-            let Some(current) = states.last_mut() else {
-                return checked_invariant(CheckedInvariantCause::GeneratedUnexpectedOutcome);
-            };
-            let context = Frame {
-                objects,
-                meter: &shared_meter,
-            };
-            let next = current.step(&context, child_result.take());
-            match next {
+            bounds.poll()?;
+            let current = states
+                .last_mut()
+                .ok_or_else(|| checked_stop(CheckedInvariantCause::GeneratedUnexpectedOutcome))?;
+            match current.state.step(&context, child_result.take()) {
                 BodyStep::Call {
                     function,
                     arguments,
                 } => {
-                    let Some(callee) = self.function(&function) else {
-                        return checked_invariant(CheckedInvariantCause::UnknownCheckedFunction);
-                    };
-                    if validate_arguments(&callee.parameters, &arguments, objects).is_err() {
-                        return checked_invariant(
-                            CheckedInvariantCause::GeneratedArgumentShapeMismatch,
-                        );
+                    bounds.poll()?;
+                    let callee = self.function(&function).ok_or_else(|| {
+                        checked_stop(CheckedInvariantCause::UnknownCheckedFunction)
+                    })?;
+                    match validate_arguments(
+                        &callee.parameters,
+                        &arguments,
+                        objects,
+                        bounds,
+                        storage,
+                    ) {
+                        Ok(()) => {}
+                        Err(EvaluationRefusal::Stopped(stop)) => return Err(stop),
+                        Err(EvaluationRefusal::Input(_) | EvaluationRefusal::ForeignExpression) => {
+                            return Err(checked_stop(
+                                CheckedInvariantCause::GeneratedArgumentShapeMismatch,
+                            ));
+                        }
                     }
-                    let Ok(mut active_meter) = shared_meter.try_borrow_mut() else {
-                        return checked_invariant(CheckedInvariantCause::MeterBorrowConflict);
-                    };
-                    if let Err(stop) = charge_call(&mut active_meter) {
-                        return outcome_from_stop(Err(stop));
-                    }
-                    drop(active_meter);
-                    states.push((callee.body)(arguments));
+                    bounds.poll()?;
+                    reserve_next(&mut states, &mut stack_lease)?;
+                    states.push(callee.body.start(arguments, &callee.result, storage)?);
                 }
                 BodyStep::Return(Outcome::Completed(value)) => {
+                    bounds.poll()?;
+                    let expected = current.result;
                     states.pop();
+                    if !expected.admits(&value, bounds, storage)? {
+                        return Err(checked_stop(
+                            CheckedInvariantCause::GeneratedUnexpectedOutcome,
+                        ));
+                    }
                     if states.is_empty() {
-                        return Outcome::Completed(value);
+                        return Ok(value);
                     }
                     child_result = Some(value);
                 }
-                BodyStep::Return(Outcome::Undefined(reason)) => return Outcome::Undefined(reason),
-                BodyStep::Return(Outcome::Refused(reason)) => return Outcome::Refused(reason),
-                BodyStep::Return(Outcome::Incomplete(record)) => {
-                    return Outcome::Incomplete(record)
-                }
+                BodyStep::Return(Outcome::Stopped(stop)) => return Err(stop),
             }
         }
     }
@@ -863,26 +1001,19 @@ impl CheckedPackage {
 /// Shared context supplied to one generated body transition.
 pub struct Frame<'a, 'm> {
     objects: &'a ObjectClosure,
-    meter: &'a RefCell<&'m mut Meter>,
+    bounds: &'a Bounds,
+    storage: &'m StorageBudget,
 }
 
 impl Frame<'_, '_> {
-    /// Run `run` against the shared [`Meter`] this frame's whole call tree
-    /// charges through. `Err(Refusal::CheckedInvariant { cause: MeterBorrowConflict })` if this frame's
-    /// `Meter` is already mutably borrowed by this transition, rather than
-    /// panicking on the double borrow. Returning `Result` keeps the refusal
-    /// visible to the generated body.
-    /// Propagate with `?`, then fold a returned `Err(r)` into
-    /// `Outcome::Refused(r)` to keep returning the body's own declared
-    /// `Outcome<Value>`.
-    pub fn meter<R>(&self, run: impl FnOnce(&mut Meter) -> R) -> Result<R, Refusal> {
-        let mut guard = self
-            .meter
-            .try_borrow_mut()
-            .map_err(|_| Refusal::CheckedInvariant {
-                cause: CheckedInvariantCause::MeterBorrowConflict,
-            })?;
-        Ok(run(&mut guard))
+    /// The invocation's shared value policy and original cancellation handle.
+    pub fn bounds(&self) -> &Bounds {
+        self.bounds
+    }
+
+    /// The invocation's storage owner for bounded body operations.
+    pub fn storage(&self) -> &StorageBudget {
+        self.storage
     }
 
     /// The [`ObjectClosure`] this call was made against.

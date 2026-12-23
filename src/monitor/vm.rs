@@ -6,16 +6,17 @@ mod folding;
 mod mapping;
 mod unions;
 
-use alloc::{boxed::Box, vec::Vec};
-use core::cell::{Cell, RefCell};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use core::cell::Cell;
 use ix_trace_rs::implements;
 
 use filament_exact::{
-    Cancel, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic, Meter,
-    OrderedOperands, Outcome, UnionValue, Value, ValueArc, ValueType,
+    Bounds, CollectionValue, CompositeValue, FieldValue, Integer, IntegerArithmetic,
+    IntegerInterval, LimitKind, Needed, OrderedOperands, Outcome, PhysicalStop, Stop,
+    StorageBudget, StorageClass, StorageLease, UnionValue, Value, ValueArc, ValueType,
 };
 use filament_semantic_value::{
-    declaration::{CompositeShape, StorageRequest, StorageUnit},
+    declaration::{CompositeShape, TypeEnvironment},
     supplied_membership::{
         InvalidMembershipCause, MembershipLocus, MembershipPart, MembershipPathArena,
         PathArenaCapacity, SuppliedAdmissionError, SuppliedMembershipBudget,
@@ -47,8 +48,9 @@ pub(super) enum Failure {
     Input(Box<Failure>),
     Scalar {
         site: Site,
-        outcome: Box<Outcome<Value>>,
+        stop: Box<Stop>,
     },
+    Kernel(Stop),
     Stop(StepResourceStop),
     Invariant {
         site: Site,
@@ -59,7 +61,10 @@ pub(super) enum Failure {
         stop: StepResourceStop,
         native: Box<MembershipFailure>,
     },
-    PathCapacity(PathArenaCapacity),
+    PathCapacity {
+        site: Site,
+        capacity: PathArenaCapacity,
+    },
 }
 
 pub(super) struct MembershipFailure {
@@ -71,6 +76,19 @@ pub(super) struct MembershipFailure {
 impl From<StepResourceStop> for Failure {
     fn from(stop: StepResourceStop) -> Self {
         Self::Stop(stop)
+    }
+}
+
+impl From<Stop> for Failure {
+    fn from(stop: Stop) -> Self {
+        Self::Kernel(stop)
+    }
+}
+
+fn scalar_stop(site: Site, stop: Stop) -> Failure {
+    Failure::Scalar {
+        site,
+        stop: Box::new(stop),
     }
 }
 
@@ -208,19 +226,56 @@ enum Frame {
     },
 }
 
+impl Frame {
+    fn site(&self) -> Site {
+        match self {
+            Self::FoldNext(state) | Self::FoldBody(state) => Site::Expression(state.expression()),
+            Self::MapNext(state) | Self::MapBody(state) => Site::Expression(state.expression()),
+            Self::FoldStart { expression, .. }
+            | Self::MapStart { expression, .. }
+            | Self::Unary { expression }
+            | Self::Equality { expression }
+            | Self::SequenceElement { expression, .. }
+            | Self::Construct { expression, .. }
+            | Self::ConstructCheck { expression, .. }
+            | Self::Scalar { expression }
+            | Self::TupleElement { expression }
+            | Self::BooleanLeft { expression, .. }
+            | Self::BooleanRight { expression }
+            | Self::Bind { expression, .. }
+            | Self::Restore { expression, .. }
+            | Self::Evaluate { expression, .. }
+            | Self::Choose { expression, .. }
+            | Self::Check { expression, .. }
+            | Self::Apply { expression, .. } => Site::Expression(*expression),
+            Self::Return { function, .. } => Site::Function(*function),
+        }
+    }
+}
+
 struct Checks {
     expressions: Vec<Vec<bool>>,
     returns: Vec<bool>,
 }
 
 impl Checks {
-    fn new(program: &Program) -> Result<Self, Failure> {
-        let mut expressions = Vec::new();
-        expressions
-            .try_reserve_exact(program.parts.expressions.len())
-            .map_err(|_| StepResourceStop::storage(program.parts.expressions.len()))?;
+    #[implements("interface-003-AC-3")]
+    fn new(
+        program: &Program,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        lease: &mut StorageLease,
+    ) -> Result<Self, Failure> {
+        let mut expressions = reserved_vec(program.parts.expressions.len(), lease)?;
         for (index, expression) in program.parts.expressions.iter().enumerate() {
             let site = Site::Expression(ExpressionId(index));
+            bounds.poll().map_err(|stop| scalar_stop(site, stop))?;
+            let same = |left: &ValueType, right: &ValueType| {
+                program
+                    .types()
+                    .same_type(left, right, bounds)
+                    .map_err(|stop| scalar_stop(site, stop))
+            };
             let mut edges = Vec::new();
             match &expression.operation {
                 Operation::Literal(_)
@@ -247,17 +302,21 @@ impl Checks {
                 | Operation::Sequence { .. } => {
                     let operands = super::construction::operands(program, ExpressionId(index))
                         .ok_or_else(|| broken(site, Broken::Address))?;
-                    edges
-                        .try_reserve_exact(operands.len())
-                        .map_err(|_| StepResourceStop::storage(operands.len()))?;
+                    edges = reserved_vec(operands.len(), lease)?;
                     for (position, operand) in operands.iter().enumerate() {
                         let child = program
                             .expression(*operand)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        let expected =
-                            super::construction::expected(program, ExpressionId(index), position)
-                                .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(program.types().same_type(&child.value_type, expected));
+                        let expected = super::construction::expected(
+                            program,
+                            ExpressionId(index),
+                            position,
+                            bounds,
+                            storage,
+                        )
+                        .map_err(|stop| scalar_stop(site, stop))?
+                        .ok_or_else(|| broken(site, Broken::Address))?;
+                        edges.push(same(&child.value_type, expected)?);
                     }
                 }
                 Operation::Local(binding) => {
@@ -268,14 +327,8 @@ impl Checks {
                     let value_type = source
                         .value_type(&program.parts)
                         .ok_or_else(|| broken(site, Broken::Address))?;
-                    edges
-                        .try_reserve_exact(1)
-                        .map_err(|_| StepResourceStop::storage(1))?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(value_type, &expression.value_type),
-                    );
+                    edges = reserved_vec(1, lease)?;
+                    edges.push(same(value_type, &expression.value_type)?);
                 }
                 Operation::SequenceMap { body, .. } => {
                     let value = program
@@ -284,60 +337,36 @@ impl Checks {
                     let ValueType::Collection(result) = &expression.value_type else {
                         return Err(broken(site, Broken::Address));
                     };
-                    edges
-                        .try_reserve_exact(1)
-                        .map_err(|_| StepResourceStop::storage(1))?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&value.value_type, result.element()),
-                    );
+                    edges = reserved_vec(1, lease)?;
+                    edges.push(same(&value.value_type, result.element())?);
                 }
                 Operation::SequenceFold { initial, body, .. } => {
-                    edges
-                        .try_reserve_exact(2)
-                        .map_err(|_| StepResourceStop::storage(2))?;
+                    edges = reserved_vec(2, lease)?;
                     for child in [initial, body] {
                         let value = program
                             .expression(*child)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(
-                            program
-                                .types()
-                                .same_type(&value.value_type, &expression.value_type),
-                        );
+                        edges.push(same(&value.value_type, &expression.value_type)?);
                     }
                 }
                 Operation::Let { body, .. } => {
                     let value = program
                         .expression(*body)
                         .ok_or_else(|| broken(site, Broken::Address))?;
-                    edges
-                        .try_reserve_exact(1)
-                        .map_err(|_| StepResourceStop::storage(1))?;
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&value.value_type, &expression.value_type),
-                    );
+                    edges = reserved_vec(1, lease)?;
+                    edges.push(same(&value.value_type, &expression.value_type)?);
                 }
                 Operation::If {
                     when_true,
                     when_false,
                     ..
                 } => {
-                    edges
-                        .try_reserve_exact(2)
-                        .map_err(|_| StepResourceStop::storage(2))?;
+                    edges = reserved_vec(2, lease)?;
                     for child in [when_true, when_false] {
                         let child = program
                             .expression(*child)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(
-                            program
-                                .types()
-                                .same_type(&child.value_type, &expression.value_type),
-                        );
+                        edges.push(same(&child.value_type, &expression.value_type)?);
                     }
                 }
                 Operation::Call {
@@ -353,37 +382,31 @@ impl Checks {
                     let count = arguments
                         .len()
                         .checked_add(1)
-                        .ok_or_else(|| StepResourceStop::storage(usize::MAX))?;
-                    edges
-                        .try_reserve_exact(count)
-                        .map_err(|_| StepResourceStop::storage(count))?;
+                        .ok_or_else(|| StepResourceStop::storage(usize::MAX, Some(site.into())))?;
+                    edges = reserved_vec(count, lease)?;
                     for (argument, expected) in arguments.iter().zip(&function.parameters) {
                         let argument = program
                             .expression(*argument)
                             .ok_or_else(|| broken(site, Broken::Address))?;
-                        edges.push(program.types().same_type(&argument.value_type, expected));
+                        edges.push(same(&argument.value_type, expected)?);
                     }
-                    edges.push(
-                        program
-                            .types()
-                            .same_type(&function.result, &expression.value_type),
-                    );
+                    edges.push(same(&function.result, &expression.value_type)?);
                 }
             }
             expressions.push(edges);
         }
-        let mut returns = Vec::new();
-        returns
-            .try_reserve_exact(program.parts.functions.len())
-            .map_err(|_| StepResourceStop::storage(program.parts.functions.len()))?;
+        let mut returns = reserved_vec(program.parts.functions.len(), lease)?;
         for (index, function) in program.parts.functions.iter().enumerate() {
+            let site = Site::Function(FunctionId(index));
+            bounds.poll().map_err(|stop| scalar_stop(site, stop))?;
             let body = program
                 .expression(function.body)
                 .ok_or_else(|| broken(Site::Function(FunctionId(index)), Broken::Address))?;
             returns.push(
                 program
                     .types()
-                    .same_type(&body.value_type, &function.result),
+                    .same_type(&body.value_type, &function.result, bounds)
+                    .map_err(|stop| scalar_stop(site, stop))?,
             );
         }
         Ok(Self {
@@ -396,26 +419,70 @@ impl Checks {
 struct Resources {
     limits: StepBudget,
     work: u64,
-    elements: Cell<usize>,
-    bytes: Cell<usize>,
-    denied: RefCell<Option<StepResourceStop>>,
-    scalar: Meter,
-    live_elements: Cell<usize>,
+    elements: Rc<Cell<usize>>,
+    bounds: Bounds,
+    storage: StorageBudget,
+}
+
+fn storage_capacity() -> Stop {
+    Stop::Physical(PhysicalStop::Capacity {
+        requested: Needed::Unrepresentable,
+    })
+}
+
+fn vector_bytes<T>(count: usize) -> Result<usize, Stop> {
+    count
+        .checked_mul(core::mem::size_of::<T>())
+        .ok_or_else(storage_capacity)
+}
+
+fn reserved_vec<T>(count: usize, lease: &mut StorageLease) -> Result<Vec<T>, Stop> {
+    let bytes = vector_bytes::<T>(count)?;
+    let requested = u64::try_from(bytes).map_err(|_| storage_capacity())?;
+    let total = lease
+        .bytes()
+        .checked_add(requested)
+        .ok_or_else(storage_capacity)?;
+    lease.resize(total)?;
+    let mut result = Vec::new();
+    result.try_reserve_exact(count).map_err(|_| {
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        })
+    })?;
+    Ok(result)
+}
+
+struct ScratchLease {
+    elements: Rc<Cell<usize>>,
+    count: usize,
+    _bytes: StorageLease,
+}
+
+impl Drop for ScratchLease {
+    fn drop(&mut self) {
+        self.elements
+            .set(self.elements.get().saturating_sub(self.count));
+    }
 }
 
 impl Resources {
-    fn new(limits: StepBudget) -> Self {
+    fn new(limits: StepBudget, bounds: &Bounds, storage: StorageBudget) -> Self {
         Self {
             limits,
             work: 0,
-            elements: Cell::new(0),
-            bytes: Cell::new(0),
-            denied: RefCell::new(None),
-            scalar: Meter::new(limits.scalar),
-            live_elements: Cell::new(0),
+            elements: Rc::new(Cell::new(0)),
+            bounds: bounds.clone(),
+            storage,
         }
     }
-    fn charge(&mut self) -> Result<(), StepResourceStop> {
+    fn poll(&self, site: Site) -> Result<(), Failure> {
+        self.bounds.poll().map_err(|stop| scalar_stop(site, stop))
+    }
+
+    #[implements("interface-010-AC-3")]
+    fn visit(&mut self, site: Site) -> Result<(), Failure> {
+        self.poll(site)?;
         let next = self.work.checked_add(1);
         if next.is_none_or(|next| next > self.limits.work) {
             return Err(StepResourceStop {
@@ -423,58 +490,104 @@ impl Resources {
                 limit: Some(u128::from(self.limits.work)),
                 spent: u128::from(self.work),
                 requested: Integer::one(),
-            });
+                site: Some(site.into()),
+                program: None,
+            }
+            .into());
         }
-        self.work = next.ok_or_else(|| StepResourceStop::storage(1))?;
+        self.work = next.ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         Ok(())
     }
-    fn permit(&self, request: StorageRequest) -> bool {
-        let (used, limit, resource) = match request.unit() {
-            StorageUnit::AdditionalElements => (
-                &self.elements,
-                self.limits.scratch_elements,
-                StepResource::ScratchElements,
-            ),
-            StorageUnit::Bytes => (
-                &self.bytes,
-                self.limits.scratch_bytes,
-                StepResource::ScratchBytes,
-            ),
-        };
-        match used.get().checked_add(request.amount()) {
-            Some(next)
-                if next
-                    .checked_add(if request.unit() == StorageUnit::AdditionalElements {
-                        self.live_elements.get()
-                    } else {
-                        0
-                    })
-                    .is_some_and(|total| total <= limit) =>
-            {
-                used.set(next);
-                true
+    #[implements("interface-003-AC-2", "interface-008-AC-3", "interface-010-AC-3")]
+    fn reserve<T>(
+        &self,
+        live: usize,
+        count: usize,
+        site: Site,
+    ) -> Result<(Vec<T>, ScratchLease), Failure> {
+        self.poll(site)?;
+        let used = live.saturating_add(self.elements.get());
+        if used
+            .checked_add(count)
+            .is_none_or(|total| total > self.limits.scratch_elements)
+        {
+            return Err(StepResourceStop {
+                resource: StepResource::ScratchElements,
+                limit: Some(self.limits.scratch_elements as u128),
+                spent: used as u128,
+                requested: Integer::from(count),
+                site: Some(site.into()),
+                program: None,
             }
-            _ => {
-                self.denied.replace(Some(StepResourceStop {
-                    resource,
-                    limit: Some(limit as u128),
-                    spent: used.get().saturating_add(
-                        if request.unit() == StorageUnit::AdditionalElements {
-                            self.live_elements.get()
-                        } else {
-                            0
-                        },
-                    ) as u128,
-                    requested: Integer::from(request.amount()),
-                }));
-                false
-            }
+            .into());
+        }
+        let mut bytes = self
+            .storage
+            .reserve(0)
+            .map_err(|stop| scalar_stop(site, stop))?;
+        let values = reserved_vec(count, &mut bytes).map_err(|stop| scalar_stop(site, stop))?;
+        self.elements.set(
+            self.elements
+                .get()
+                .checked_add(count)
+                .ok_or_else(storage_capacity)?,
+        );
+        Ok((
+            values,
+            ScratchLease {
+                elements: Rc::clone(&self.elements),
+                count,
+                _bytes: bytes,
+            },
+        ))
+    }
+
+    fn check_occurrences(&self, count: u64, site: Site) -> Result<(), Failure> {
+        let bound = self.bounds.limits().value_occurrences;
+        if count > bound {
+            return Err(scalar_stop(
+                site,
+                Stop::ValueLimit {
+                    limit: LimitKind::ValueOccurrences,
+                    bound,
+                    needed: Needed::Exact(count),
+                },
+            ));
+        }
+        self.poll(site)
+    }
+
+    fn copy_value(&self, value: &Value, site: Site) -> Result<Value, Failure> {
+        value
+            .checked_copy(&self.bounds, &self.storage)
+            .map_err(|stop| scalar_stop(site, stop))
+    }
+
+    /// Execute the selected arithmetic expression using this invocation's real
+    /// owner. No completed value exists until the kernel returns success.
+    #[implements("interface-008-AC-1", "interface-008-AC-2")]
+    fn integer_arithmetic(
+        &self,
+        site: Site,
+        operation: IntegerArithmetic<'_>,
+        bound: Option<&IntegerInterval>,
+    ) -> Result<Value, Failure> {
+        match filament_exact::evaluate_integer_arithmetic(
+            operation,
+            bound,
+            &self.bounds,
+            &self.storage,
+        ) {
+            Outcome::Completed(value) => Ok(Value::Integer(value)),
+            Outcome::Stopped(stop) => Err(scalar_stop(site, stop)),
         }
     }
 }
 
 /// Invocation addresses, cached native type facts and canonical computed values.
 pub(super) struct Machine {
+    storage: StorageBudget,
+    fixed_storage: StorageLease,
     checks: Checks,
     frames: Vec<Frame>,
     values: Vec<Operand>,
@@ -488,21 +601,41 @@ pub(super) struct Machine {
     computed: Vec<Value>,
 }
 
+/// The invocation's scratch owner counts the already-admitted interpreter
+/// buffers. Native allocations that survive publication keep this owner alive;
+/// the monitor separately admits their logical retention before committing.
+pub(super) struct InvocationWorkspace {
+    pub(super) storage: StorageBudget,
+    _fixed: StorageLease,
+}
+
+impl InvocationWorkspace {
+    fn new(bound: u64, fixed_bytes: u64) -> Result<Self, Stop> {
+        let storage = StorageBudget::new(StorageClass::Pending, bound);
+        let fixed = storage.reserve(fixed_bytes)?;
+        Ok(Self {
+            storage,
+            _fixed: fixed,
+        })
+    }
+}
+
 impl Machine {
-    pub(super) fn new(program: &Program, limits: StepBudget) -> Result<Self, Failure> {
-        let checks = Checks::new(program)?;
-        let mut frames = Vec::new();
-        let mut values = Vec::new();
-        let mut arguments = Vec::new();
-        frames
-            .try_reserve_exact(limits.stack_frames)
-            .map_err(|_| StepResourceStop::storage(limits.stack_frames))?;
-        values
-            .try_reserve_exact(limits.scratch_elements)
-            .map_err(|_| StepResourceStop::storage(limits.scratch_elements))?;
-        arguments
-            .try_reserve_exact(limits.scratch_elements)
-            .map_err(|_| StepResourceStop::storage(limits.scratch_elements))?;
+    pub(super) fn new(
+        program: &Program,
+        limits: StepBudget,
+        bounds: &Bounds,
+    ) -> Result<Self, Failure> {
+        bounds.poll()?;
+        let storage = StorageBudget::new(
+            StorageClass::Pending,
+            filament_exact::length_amount(limits.scratch_bytes),
+        );
+        let mut lease = storage.reserve(0)?;
+        let checks = Checks::new(program, bounds, &storage, &mut lease)?;
+        let frames = reserved_vec(limits.stack_frames, &mut lease)?;
+        let values = reserved_vec(limits.scratch_elements, &mut lease)?;
+        let arguments = reserved_vec(limits.scratch_elements, &mut lease)?;
         let mut projections = Vec::new();
         if program.parts.expressions.iter().any(|node| {
             matches!(
@@ -515,9 +648,7 @@ impl Machine {
                     | Operation::SequenceFilter { .. }
             )
         }) {
-            projections
-                .try_reserve_exact(limits.scratch_elements)
-                .map_err(|_| StepResourceStop::storage(limits.scratch_elements))?;
+            projections = reserved_vec(limits.scratch_elements, &mut lease)?;
         }
         let mut computed = Vec::new();
         if program.parts.expressions.iter().any(|node| {
@@ -537,26 +668,17 @@ impl Machine {
                     | Operation::SequenceFilter { .. }
             )
         }) {
-            computed
-                .try_reserve_exact(limits.scratch_elements)
-                .map_err(|_| StepResourceStop::storage(limits.scratch_elements))?;
+            computed = reserved_vec(limits.scratch_elements, &mut lease)?;
         }
         let count = program.bindings.len();
-        let mut bindings = Vec::new();
-        let mut touched_flags = Vec::new();
-        let mut touched = Vec::new();
-        bindings
-            .try_reserve_exact(count)
-            .map_err(|_| StepResourceStop::storage(count))?;
-        touched_flags
-            .try_reserve_exact(count)
-            .map_err(|_| StepResourceStop::storage(count))?;
-        touched
-            .try_reserve_exact(count)
-            .map_err(|_| StepResourceStop::storage(count))?;
+        let mut bindings = reserved_vec(count, &mut lease)?;
+        let mut touched_flags = reserved_vec(count, &mut lease)?;
+        let touched = reserved_vec(count, &mut lease)?;
         bindings.resize(count, None);
         touched_flags.resize(count, false);
         Ok(Self {
+            storage,
+            fixed_storage: lease,
             bindings,
             touched_flags,
             touched,
@@ -571,6 +693,11 @@ impl Machine {
         })
     }
 
+    pub(super) fn workspace(&self) -> Result<InvocationWorkspace, Stop> {
+        InvocationWorkspace::new(self.storage.bound(), self.fixed_storage.bytes())
+    }
+
+    #[implements("interface-010-AC-3")]
     fn frame(&mut self, frame: Frame, resources: &Resources) -> Result<(), Failure> {
         if self.frames.len() >= resources.limits.stack_frames {
             return Err(StepResourceStop {
@@ -578,6 +705,8 @@ impl Machine {
                 limit: Some(resources.limits.stack_frames as u128),
                 spent: self.frames.len() as u128,
                 requested: Integer::one(),
+                site: Some(frame.site().into()),
+                program: None,
             }
             .into());
         }
@@ -585,7 +714,8 @@ impl Machine {
         Ok(())
     }
 
-    fn slot(&self, resources: &Resources) -> Result<(), Failure> {
+    #[implements("interface-010-AC-3")]
+    fn slot(&self, resources: &Resources, site: Site) -> Result<(), Failure> {
         let used = self
             .values
             .len()
@@ -601,14 +731,21 @@ impl Machine {
                 limit: Some(resources.limits.scratch_elements as u128),
                 spent: used.unwrap_or(usize::MAX) as u128,
                 requested: Integer::one(),
+                site: Some(site.into()),
+                program: None,
             }
             .into());
         }
         Ok(())
     }
 
-    fn value(&mut self, operand: Operand, resources: &Resources) -> Result<(), Failure> {
-        self.slot(resources)?;
+    fn value(
+        &mut self,
+        operand: Operand,
+        resources: &Resources,
+        site: Site,
+    ) -> Result<(), Failure> {
+        self.slot(resources, site)?;
         self.values.push(operand);
         Ok(())
     }
@@ -620,8 +757,10 @@ impl Machine {
         function: FunctionId,
         supplied: &[&Value],
         limits: StepBudget,
+        bounds: &Bounds,
+        workspace: &InvocationWorkspace,
     ) -> Result<Value, Failure> {
-        self.invoke_with_input(program, function, supplied, None, limits)
+        self.invoke_with_input(program, function, supplied, None, limits, bounds, workspace)
     }
 
     #[implements("interface-006-AC-1")]
@@ -632,11 +771,14 @@ impl Machine {
         supplied: &[&Value],
         required: Option<(&Value, &ValueType)>,
         limits: StepBudget,
+        bounds: &Bounds,
+        workspace: &InvocationWorkspace,
     ) -> Result<Value, Failure> {
         self.frames.clear();
         self.values.clear();
         self.arguments.clear();
-        let mut resources = Resources::new(limits);
+        let mut resources = Resources::new(limits, bounds, workspace.storage.clone());
+        resources.poll(Site::Function(function))?;
         let admitted = match required {
             Some((value, expected)) => admit_value(
                 program.types(),
@@ -688,7 +830,7 @@ impl Machine {
             return Err(broken(Site::Function(function), Broken::Arity));
         }
         for index in 0..supplied.len() {
-            self.slot(resources)?;
+            self.slot(resources, Site::Function(function))?;
             self.arguments.push(Operand::Supplied(index));
         }
         let scope = Scope {
@@ -713,7 +855,7 @@ impl Machine {
             resources,
         )?;
         while let Some(frame) = self.frames.pop() {
-            resources.charge()?;
+            resources.visit(frame.site())?;
             match frame {
                 Frame::FoldStart { expression, scope } => {
                     self.fold_start(program, supplied, expression, scope, resources)?
@@ -802,7 +944,7 @@ impl Machine {
                         self.admit(program, supplied, operand, expected, site, resources)?;
                     }
                     self.arguments.truncate(arguments);
-                    self.value(operand, resources)?;
+                    self.value(operand, resources, site)?;
                 }
             }
         }
@@ -825,7 +967,12 @@ impl Machine {
             .expression(expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
         match &node.operation {
-            Operation::Literal(_) => self.value(Operand::Literal(expression), resources),
+            Operation::Literal(value) => {
+                value
+                    .checked_retained_bytes(&resources.bounds, &resources.storage)
+                    .map_err(|stop| scalar_stop(site, stop))?;
+                self.value(Operand::Literal(expression), resources, site)
+            }
             Operation::Local(binding) => {
                 self.read_local(program, supplied, expression, *binding, scope, resources)
             }
@@ -851,7 +998,7 @@ impl Machine {
                     .arguments
                     .get(index)
                     .ok_or_else(|| broken(site, Broken::Address))?;
-                self.value(operand, resources)
+                self.value(operand, resources, site)
             }
             Operation::TupleElement { value, .. } | Operation::RecordField { value, .. } => {
                 self.frame(Frame::TupleElement { expression }, resources)?;
@@ -1075,8 +1222,15 @@ impl Machine {
                 .last()
                 .copied()
                 .ok_or_else(|| broken(site, Broken::ValueStack))?;
-            let expected = super::construction::expected(program, expression, position)
-                .ok_or_else(|| broken(site, Broken::Address))?;
+            let expected = super::construction::expected(
+                program,
+                expression,
+                position,
+                &resources.bounds,
+                &resources.storage,
+            )
+            .map_err(|stop| scalar_stop(site, stop))?
+            .ok_or_else(|| broken(site, Broken::Address))?;
             let child = super::construction::operands(program, expression)
                 .and_then(|values| values.get(position))
                 .copied()
@@ -1093,6 +1247,7 @@ impl Machine {
         Ok(())
     }
 
+    #[implements("interface-009-AC-3")]
     fn construct(
         &mut self,
         program: &Program,
@@ -1122,34 +1277,14 @@ impl Machine {
             .and_then(|n| n.checked_add(self.active_folds))
             .and_then(|n| n.checked_add(self.projections.len()))
             .and_then(|n| n.checked_add(self.computed.len()))
-            .ok_or_else(|| StepResourceStop::storage(count))?;
-        resources.live_elements.set(live);
-        let bytes = count
-            .checked_mul(core::mem::size_of::<FieldValue>())
-            .ok_or_else(|| StepResourceStop::storage(count))?;
-        for request in [
-            StorageRequest::new(count, StorageUnit::AdditionalElements),
-            StorageRequest::new(bytes, StorageUnit::Bytes),
-        ] {
-            if !resources.permit(request) {
-                return Err(Failure::Stop(
-                    resources
-                        .denied
-                        .take()
-                        .unwrap_or_else(|| StepResourceStop::storage(request.amount())),
-                ));
-            }
-        }
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(count)
-            .map_err(|_| StepResourceStop::storage(count))?;
+            .ok_or_else(|| StepResourceStop::storage(count, Some(site.into())))?;
+        let (mut slots, lease) = resources.reserve::<FieldValue>(live, count, site)?;
         for operand in self
             .values
             .get(base..)
             .ok_or_else(|| broken(site, Broken::ValueStack))?
         {
-            resources.charge()?;
+            resources.visit(site)?;
             let value = resolve(
                 program,
                 supplied,
@@ -1158,7 +1293,7 @@ impl Machine {
                 *operand,
                 site,
             )?;
-            slots.push(FieldValue::Present(value.clone()));
+            slots.push(FieldValue::Present(resources.copy_value(value, site)?));
         }
         let node = program
             .expression(expression)
@@ -1167,12 +1302,19 @@ impl Machine {
             return Err(broken(site, Broken::Projection));
         };
         // Native type facts or bounded membership checked every slot before materialization.
-        let value = filament_exact::from_admitted_slots(key.clone(), slots.into_boxed_slice());
+        // Native construction acquires the moved slot buffer under the same owner.
+        drop(lease);
+        let outcome = filament_exact::from_admitted_slots(
+            key.clone(),
+            slots.into_boxed_slice(),
+            &resources.bounds,
+            &resources.storage,
+        );
         self.values.truncate(base);
-        let outcome = filament_exact::retain_composite(value, &mut resources.scalar);
         self.computed_result(outcome, site, resources)
     }
 
+    #[implements("interface-008-AC-2", "interface-008-AC-3")]
     fn computed_result(
         &mut self,
         outcome: Outcome<Value>,
@@ -1181,23 +1323,19 @@ impl Machine {
     ) -> Result<(), Failure> {
         match outcome {
             Outcome::Completed(Value::Boolean(value)) => {
-                self.value(Operand::BooleanConstant(value), resources)
+                self.value(Operand::BooleanConstant(value), resources, site)
             }
             Outcome::Completed(value) => {
-                self.slot(resources)?;
+                self.slot(resources, site)?;
                 let index = self.computed.len();
                 self.computed.push(value);
-                self.value(Operand::Computed(index), resources)
+                self.value(Operand::Computed(index), resources, site)
             }
-            outcome @ (Outcome::Incomplete(_) | Outcome::Refused(_) | Outcome::Undefined(_)) => {
-                Err(Failure::Scalar {
-                    site,
-                    outcome: Box::new(outcome),
-                })
-            }
+            Outcome::Stopped(stop) => Err(scalar_stop(site, stop)),
         }
     }
 
+    #[implements("interface-008-AC-1", "interface-008-AC-2")]
     fn scalar(
         &mut self,
         program: &Program,
@@ -1252,26 +1390,16 @@ impl Machine {
             _ => None,
         };
         let outcome = if let Some(operation) = arithmetic {
-            match filament_exact::evaluate_integer_arithmetic(
-                operation,
-                bound,
-                &mut resources.scalar,
-            ) {
-                Outcome::Completed(value) => Outcome::Completed(Value::Integer(value)),
-                Outcome::Incomplete(cause) => Outcome::Incomplete(cause),
-                Outcome::Refused(cause) => Outcome::Refused(cause),
-                Outcome::Undefined(cause) => Outcome::Undefined(cause),
-            }
+            Outcome::Completed(resources.integer_arithmetic(site, operation, bound)?)
         } else if let Operation::IntegerOrder { operator, .. } = node.operation {
             match filament_exact::order_numbers(
                 operator,
                 OrderedOperands::Integers(left, right),
-                &mut resources.scalar,
+                &resources.bounds,
+                &resources.storage,
             ) {
                 Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value)),
-                Outcome::Incomplete(cause) => Outcome::Incomplete(cause),
-                Outcome::Refused(cause) => Outcome::Refused(cause),
-                Outcome::Undefined(cause) => Outcome::Undefined(cause),
+                Outcome::Stopped(stop) => Outcome::Stopped(stop),
             }
         } else {
             return Err(broken(site, Broken::Address));
@@ -1291,7 +1419,7 @@ impl Machine {
         let node = program
             .expression(expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
-        let (value, declared_position, member) = match &node.operation {
+        let (receiver_expression, declared_position, member) = match &node.operation {
             Operation::TupleElement { value, position } => (*value, *position, None),
             Operation::RecordField { value, member } => (
                 *value,
@@ -1307,19 +1435,19 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        let Value::Composite(owner) = resolve(
+        let value = resolve(
             program,
             supplied,
             &self.projections,
             &self.computed,
             operand,
             site,
-        )?
-        else {
+        )?;
+        let Value::Composite(owner) = value else {
             return Err(broken(site, Broken::Projection));
         };
         let receiver = program
-            .expression(value)
+            .expression(receiver_expression)
             .ok_or_else(|| broken(site, Broken::Address))?;
         let ValueType::Composite(expected) = &receiver.value_type else {
             return Err(broken(site, Broken::Projection));
@@ -1328,13 +1456,20 @@ impl Machine {
         if !exact
             && !program
                 .types()
-                .composite_conforms(owner.declaration().clone(), expected.clone())
+                .composite_conforms(
+                    owner.declaration(),
+                    expected,
+                    &resources.bounds,
+                    &resources.storage,
+                )
+                .map_err(|stop| scalar_stop(site, stop))?
         {
             return Err(broken(site, Broken::Projection));
         }
         let declaration = program
             .types()
-            .composite(owner.declaration().clone())
+            .composite(owner.declaration(), &resources.bounds, &resources.storage)
+            .map_err(|stop| scalar_stop(site, stop))?
             .ok_or_else(|| broken(site, Broken::Projection))?;
         let (position, actual) = match (declaration.shape(), member) {
             (CompositeShape::Tuple(positions), None) => (
@@ -1349,7 +1484,7 @@ impl Machine {
                 } else {
                     let mut found = None;
                     for (position, field) in fields.iter().enumerate() {
-                        resources.charge()?;
+                        resources.visit(site)?;
                         if field.name() == member.member() {
                             found = Some(position);
                             break;
@@ -1367,9 +1502,11 @@ impl Machine {
         if !matches!(owner.slots().get(position), Some(FieldValue::Present(_))) {
             return Err(broken(site, Broken::Projection));
         }
-        let trusted = exact || native_type_fact(program, actual, &node.value_type);
+        let trusted = exact
+            || native_type_fact(program.types(), actual, &node.value_type, resources)
+                .map_err(|stop| scalar_stop(site, stop))?;
         let owner = ValueArc::clone(owner);
-        self.slot(resources)?;
+        self.slot(resources, site)?;
         let index = self.projections.len();
         self.projections
             .push(Projection::Composite { owner, position });
@@ -1377,7 +1514,7 @@ impl Machine {
         if !trusted {
             self.admit(program, supplied, result, &node.value_type, site, resources)?;
         }
-        self.value(result, resources)
+        self.value(result, resources, site)
     }
 
     fn boolean_left(
@@ -1458,11 +1595,8 @@ impl Machine {
         site: Site,
         resources: &mut Resources,
     ) -> Result<(), Failure> {
-        let outcome = match filament_exact::retain_boolean(value, &mut resources.scalar) {
-            Ok(value) => Outcome::Completed(Value::Boolean(value)),
-            Err(cause) => Outcome::Incomplete(cause),
-        };
-        self.computed_result(outcome, site, resources)
+        resources.check_occurrences(1, site)?;
+        self.computed_result(Outcome::Completed(Value::Boolean(value)), site, resources)
     }
 
     fn read_local(
@@ -1505,7 +1639,7 @@ impl Machine {
                 .value_type;
             self.admit(program, supplied, active.operand, expected, site, resources)?;
         }
-        self.value(active.operand, resources)
+        self.value(active.operand, resources, site)
     }
 
     fn bind(
@@ -1528,7 +1662,7 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        self.slot(resources)?;
+        self.slot(resources, site)?;
         let (slot, _) = program
             .bindings
             .resolve(*binding)
@@ -1585,7 +1719,7 @@ impl Machine {
         self.active_bindings = self
             .active_bindings
             .checked_add(1)
-            .ok_or_else(|| StepResourceStop::storage(1))?;
+            .ok_or_else(|| StepResourceStop::storage(1, Some(site.into())))?;
         Ok(previous)
     }
 
@@ -1712,16 +1846,6 @@ impl Machine {
         site: Site,
         resources: &mut Resources,
     ) -> Result<(), Failure> {
-        let live = self
-            .values
-            .len()
-            .checked_add(self.arguments.len())
-            .and_then(|count| count.checked_add(self.active_bindings))
-            .and_then(|count| count.checked_add(self.active_folds))
-            .and_then(|count| count.checked_add(self.projections.len()))
-            .and_then(|count| count.checked_add(self.computed.len()))
-            .ok_or_else(|| StepResourceStop::storage(usize::MAX))?;
-        resources.live_elements.set(live);
         let value = resolve(
             program,
             supplied,
@@ -1775,7 +1899,7 @@ impl Machine {
             if !equal {
                 self.admit(program, supplied, operand, expected, site, resources)?;
             }
-            self.slot(resources)?;
+            self.slot(resources, site)?;
             self.arguments.push(operand);
         }
         self.values.truncate(mark);
@@ -1810,18 +1934,24 @@ impl Machine {
 }
 
 // Only shared native facts discharge a nominal edge; other cases use bounded admission.
-fn native_type_fact(program: &Program, actual: &ValueType, expected: &ValueType) -> bool {
-    if program.types().same_type(actual, expected) {
-        return true;
+#[implements("interface-003-AC-3")]
+fn native_type_fact(
+    types: &TypeEnvironment,
+    actual: &ValueType,
+    expected: &ValueType,
+    resources: &Resources,
+) -> Result<bool, Stop> {
+    if types.same_type(actual, expected, &resources.bounds)? {
+        return Ok(true);
     }
     match (actual, expected) {
-        (ValueType::Composite(actual), ValueType::Composite(expected)) => program
-            .types()
-            .composite_conforms(actual.clone(), expected.clone()),
-        (ValueType::Reference(actual), ValueType::Reference(expected)) => {
-            program.types().conforms(actual.clone(), expected.clone())
+        (ValueType::Composite(actual), ValueType::Composite(expected)) => {
+            types.composite_conforms(actual, expected, &resources.bounds, &resources.storage)
         }
-        _ => false,
+        (ValueType::Reference(actual), ValueType::Reference(expected)) => {
+            types.conforms(actual, expected, &resources.bounds, &resources.storage)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -1861,6 +1991,7 @@ fn resolve<'a>(
     }
 }
 
+#[implements("interface-003-AC-3")]
 fn admit_value(
     types: &filament_semantic_value::declaration::TypeEnvironment,
     value: &Value,
@@ -1868,7 +1999,8 @@ fn admit_value(
     site: Site,
     resources: &mut Resources,
 ) -> Result<(), Failure> {
-    let mut arena = MembershipPathArena::new().map_err(Failure::PathCapacity)?;
+    let mut arena =
+        MembershipPathArena::new().map_err(|capacity| Failure::PathCapacity { site, capacity })?;
     let at = MembershipLocus {
         path: arena.root(0),
         part: MembershipPart::Value,
@@ -1879,20 +2011,24 @@ fn admit_value(
         .checked_sub(resources.work)
         .ok_or_else(|| broken(site, Broken::ValueStack))?;
     let mut work = SuppliedMembershipBudget::new(remaining);
-    let result = types.admit_supplied_with_reservation::<InvalidMembershipCause>(
+    let result = types.admit_supplied::<InvalidMembershipCause>(
         expected,
         value,
         &mut arena,
         at,
         &mut work,
-        &Cancel::new(),
-        &|request| resources.permit(request),
+        &resources.bounds,
+        &resources.storage,
     );
     resources.work = resources
         .work
         .checked_add(work.spent())
         .ok_or_else(|| broken(site, Broken::ValueStack))?;
     let Err(failure) = result else {
+        drop(arena);
+        value
+            .checked_retained_bytes(&resources.bounds, &resources.storage)
+            .map_err(|stop| scalar_stop(site, stop))?;
         return Ok(());
     };
     let stop = match failure {
@@ -1901,14 +2037,9 @@ fn admit_value(
             limit: Some(u128::from(resources.limits.work)),
             spent: u128::from(resources.work),
             requested: Integer::from(requested),
+            site: Some(site.into()),
+            program: None,
         }),
-        SuppliedAdmissionError::Allocation { request, .. }
-        | SuppliedAdmissionError::Capacity { request, .. } => Some(
-            resources
-                .denied
-                .take()
-                .unwrap_or_else(|| StepResourceStop::storage(request.amount())),
-        ),
         _ => None,
     };
     let native = Box::new(MembershipFailure {
@@ -1925,15 +2056,16 @@ fn admit_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filament_exact::{Cancel, CancelCause, ValueLimits};
     use filament_semantic_value::declaration::{
-        CompositeDeclaration, ObjectTypeDeclaration, TypeEnvironment,
+        CompositeDeclaration, ObjectTypeDeclaration, TypeEnvironment, TypeEnvironmentLimits,
     };
     use ix_trace_rs::trace;
 
-    fn resources() -> Resources {
-        Resources::new(StepBudget {
+    fn budget() -> StepBudget {
+        StepBudget {
             work: 100,
-            scalar: filament_exact::ScalarLimits {
+            scalar: ValueLimits {
                 integer_bits: 100,
                 decimal_digits: 100,
                 scale_expansion: 100,
@@ -1942,29 +2074,51 @@ mod tests {
                 normalized_scalars: 100,
                 unit_edges: 100,
                 value_occurrences: 100,
-                work_units: 100,
-                result_units: 100,
-                projection_bytes: u64::MAX,
             },
             stack_frames: 10,
             scratch_elements: 100,
             scratch_bytes: 100_000,
-        })
+            retained_bytes: 100_000,
+        }
+    }
+
+    fn resources() -> Resources {
+        let budget = budget();
+        Resources::new(
+            budget,
+            &Bounds::new(budget.scalar, Cancel::new()),
+            StorageBudget::new(
+                StorageClass::Pending,
+                filament_exact::length_amount(budget.scratch_bytes),
+            ),
+        )
     }
 
     fn check(resources: &mut Resources) -> Result<(), Failure> {
-        let types = TypeEnvironment::new(
+        let fixture_bounds = Bounds::new(budget().scalar, Cancel::new());
+        let fixture_storage = StorageBudget::new(StorageClass::Workspace, 100_000);
+        let types = TypeEnvironment::bounded(
             core::iter::empty::<CompositeDeclaration>(),
             core::iter::empty::<ObjectTypeDeclaration>(),
+            TypeEnvironmentLimits::default(),
+            &fixture_bounds,
+            &fixture_storage,
         )
         .unwrap();
+        let value = filament_exact::OptionValue::construct_admitted(
+            ValueType::Boolean,
+            Some(Value::Boolean(true)),
+            &fixture_bounds,
+            &fixture_storage,
+        )
+        .completed()
+        .unwrap();
+        let expected =
+            ValueType::option(ValueType::Boolean, &fixture_bounds, &fixture_storage).unwrap();
         admit_value(
             &types,
-            &filament_exact::OptionValue::from_admitted(
-                ValueType::Boolean,
-                Some(Value::Boolean(true)),
-            ),
-            &ValueType::option(ValueType::Boolean),
+            &value,
+            &expected,
             Site::Function(FunctionId(0)),
             resources,
         )
@@ -1978,6 +2132,7 @@ mod tests {
         match check(&mut resources) {
             Err(Failure::MembershipStop { stop, native }) => {
                 assert_eq!(stop.resource, StepResource::Work);
+                assert_eq!(stop.site, Some(Site::Function(FunctionId(0)).into()));
                 assert_eq!((stop.spent, stop.requested), (100, Integer::one()));
                 let SuppliedAdmissionError::Limit {
                     ceiling,
@@ -1998,57 +2153,318 @@ mod tests {
 
     #[trace("interface-003-AC-3")]
     #[test]
-    fn native_membership_element_stop_counts_live_operand_addresses() {
-        let mut resources = resources();
-        resources.limits.scratch_elements = 1;
-        resources.live_elements.set(1);
-        match check(&mut resources) {
-            Err(Failure::MembershipStop { stop, native }) => {
-                assert_eq!(stop.resource, StepResource::ScratchElements);
-                assert_eq!(
-                    (stop.limit, stop.spent, stop.requested),
-                    (Some(1), 1, Integer::one())
-                );
-                let SuppliedAdmissionError::Allocation { request, locus } = native.failure else {
-                    panic!("native allocation refusal");
-                };
-                assert_eq!(
-                    request,
-                    StorageRequest::new(1, StorageUnit::AdditionalElements)
-                );
-                assert!(native.arena.resolve(locus).is_some());
+    fn returned_membership_diagnostic_retains_its_arena_lease() {
+        // The first failed prefix after Option payload scheduling retains a
+        // native path node. Its exact event count belongs to FSV.
+        for work in 0..8 {
+            let mut resources = resources();
+            resources.limits.work = work;
+            if let Err(Failure::MembershipStop { native, .. }) = check(&mut resources) {
+                let bytes = native.arena.retained_bytes();
+                if bytes > 0 {
+                    assert_eq!(resources.storage.live(), bytes);
+                    drop(native);
+                    assert_eq!(resources.storage.live(), 0);
+                    assert!(resources.storage.reserve(bytes).is_ok());
+                    return;
+                }
             }
-            _ => panic!("native reservation must include the still-live operand slot"),
         }
+        panic!("expected a stopped Option admission with a retained path node");
     }
 
     #[trace("interface-003-AC-3")]
     #[test]
-    fn byte_reservation_stop_preserves_measured_units_and_cumulative_use() {
+    fn live_builder_elements_are_reclaimed_on_drop() {
         let mut resources = resources();
+        resources.limits.scratch_elements = 2;
+        let site = Site::Expression(ExpressionId(0));
+        let (_values, lease) = resources.reserve::<Value>(1, 1, site).ok().unwrap();
+        match resources.reserve::<Value>(1, 1, site) {
+            Err(Failure::Stop(stop)) => {
+                assert_eq!(stop.resource, StepResource::ScratchElements);
+                assert_eq!(
+                    (stop.limit, stop.spent, stop.requested),
+                    (Some(2), 2, Integer::one())
+                );
+            }
+            _ => panic!("builder reservation must include the still-live operand slot"),
+        }
+        drop(_values);
+        drop(lease);
+        assert_eq!(resources.storage.live(), 0);
+        assert!(resources.reserve::<Value>(1, 1, site).is_ok());
+    }
+
+    #[trace("interface-003-AC-3")]
+    #[test]
+    fn byte_reservation_stop_preserves_live_units_and_rolls_back() {
+        let budget = budget();
         let amount = core::mem::size_of::<usize>();
-        resources.limits.scratch_bytes = amount;
-        let request = StorageRequest::new(amount, StorageUnit::Bytes);
-        assert!(resources.permit(request));
-        assert!(!resources.permit(request));
-        let stop = resources
-            .denied
-            .take()
-            .expect("second measured request exceeds the byte ceiling");
-        assert_eq!(stop.resource, StepResource::ScratchBytes);
+        let bytes = filament_exact::length_amount(amount);
+        let resources = Resources::new(
+            budget,
+            &Bounds::new(budget.scalar, Cancel::new()),
+            StorageBudget::new(StorageClass::Pending, bytes),
+        );
+        let site = Site::Expression(ExpressionId(7));
+        let (values, lease) = resources.reserve::<usize>(0, 1, site).ok().unwrap();
+        assert!(
+            matches!(resources.reserve::<usize>(0, 1, site), Err(Failure::Scalar { site: Site::Expression(ExpressionId(7)), stop }) if matches!(*stop, Stop::Physical(PhysicalStop::WorkspaceLimit { bound, requested: Needed::Exact(requested), .. }) if bound == bytes && requested == bytes.saturating_mul(2)))
+        );
+        assert_eq!(resources.storage.live(), bytes);
+        drop(values);
+        drop(lease);
+        assert_eq!(resources.storage.live(), 0);
+        assert!(resources.reserve::<usize>(0, 1, site).is_ok());
+    }
+
+    #[trace("interface-003-AC-3")]
+    #[test]
+    fn cancellation_after_dispatch_reaches_nested_membership() {
+        let mut resources = resources();
+        assert!(resources.visit(Site::Function(FunctionId(0))).is_ok());
+        resources.bounds.cancel().cancel(CancelCause::Deadline);
+        match check(&mut resources) {
+            Err(Failure::Membership(native)) => {
+                let SuppliedAdmissionError::Stopped {
+                    stop:
+                        Stop::Cancelled {
+                            cause: CancelCause::Deadline,
+                        },
+                    locus,
+                } = native.failure
+                else {
+                    panic!("native deadline stop");
+                };
+                assert!(native.arena.resolve(locus).is_some());
+            }
+            _ => panic!("nested membership must observe the actual invocation handle"),
+        }
+        let mut retry = self::resources();
+        assert!(check(&mut retry).is_ok());
+    }
+
+    #[trace("interface-003-AC-3")]
+    #[test]
+    fn native_type_fact_propagates_shared_handle_after_dispatch() {
+        let fixture_bounds = Bounds::new(budget().scalar, Cancel::new());
+        let fixture_storage = StorageBudget::new(StorageClass::Workspace, 100_000);
+        let types = TypeEnvironment::bounded(
+            core::iter::empty::<CompositeDeclaration>(),
+            core::iter::empty::<ObjectTypeDeclaration>(),
+            TypeEnvironmentLimits::default(),
+            &fixture_bounds,
+            &fixture_storage,
+        )
+        .unwrap();
+        let nested =
+            || ValueType::option(ValueType::Boolean, &fixture_bounds, &fixture_storage).unwrap();
+        let left = nested();
+        let right = nested();
+        let mut resources = resources();
+        let site = Site::Expression(ExpressionId(9));
         assert_eq!(
-            (stop.limit, stop.spent, stop.requested),
-            (Some(amount as u128), amount as u128, Integer::from(amount))
+            native_type_fact(&types, &left, &right, &resources),
+            Ok(true)
         );
         assert_eq!(
-            resources.bytes.get(),
-            amount,
-            "denied bytes are not committed"
+            native_type_fact(&types, &left, &ValueType::Boolean, &resources),
+            Ok(false)
         );
-        assert_eq!(
-            resources.elements.get(),
-            0,
-            "bytes do not consume element units"
+        assert!(resources.visit(site).is_ok());
+        resources.bounds.cancel().cancel(CancelCause::Deadline);
+        let failure = native_type_fact(&types, &left, &right, &resources)
+            .map_err(|stop| scalar_stop(site, stop));
+        assert!(
+            matches!(failure, Err(Failure::Scalar { site: Site::Expression(ExpressionId(9)), stop }) if *stop == (Stop::Cancelled { cause: CancelCause::Deadline }))
         );
+        assert_eq!(resources.storage.live(), 0);
+    }
+
+    #[trace("interface-003-AC-3", "interface-008-AC-2")]
+    #[test]
+    fn value_limit_reports_needed_without_discrete_count() {
+        let resources = resources();
+        let site = Site::Function(FunctionId(0));
+        assert!(resources.check_occurrences(100, site).is_ok());
+        assert!(
+            matches!(resources.check_occurrences(101, site), Err(Failure::Scalar { stop, .. }) if matches!(*stop, Stop::ValueLimit { limit: LimitKind::ValueOccurrences, bound: 100, needed: Needed::Exact(101) }))
+        );
+    }
+
+    #[trace("interface-008-AC-2", "interface-008-AC-3")]
+    #[test]
+    fn selected_arithmetic_preserves_site_and_native_stops() {
+        let site = Site::Expression(ExpressionId(23));
+        let three = Integer::from(3_u64);
+        let two = Integer::from(2_u64);
+        let mut limits = budget();
+        limits.scalar.integer_bits = 2;
+        let bounds = Bounds::new(limits.scalar, Cancel::new());
+        let value_limited = Resources::new(
+            limits,
+            &bounds,
+            StorageBudget::new(StorageClass::Pending, 100_000),
+        );
+        assert!(
+            matches!(value_limited.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::ValueLimit { limit: LimitKind::IntegerBits, bound: 2, needed: Needed::Exact(3) }))
+        );
+
+        let mut limits = budget();
+        limits.scalar.integer_bits = 512;
+        let bounds = Bounds::new(limits.scalar, Cancel::new());
+        let limited_storage = StorageBudget::new(StorageClass::Pending, 0);
+        let physical = Resources::new(limits, &bounds, limited_storage.clone());
+        let large = Integer::from(i128::MAX);
+        assert!(
+            matches!(physical.integer_arithmetic(site, IntegerArithmetic::Multiply(&large, &large), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::Physical(PhysicalStop::WorkspaceLimit { class: StorageClass::Pending, bound: 0, .. })))
+        );
+        assert_eq!(limited_storage.live(), 0);
+
+        let mut selected = Resources::new(
+            limits,
+            &bounds,
+            StorageBudget::new(StorageClass::Pending, 100_000),
+        );
+        assert!(selected.visit(site).is_ok());
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert!(
+            matches!(selected.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if *stop == (Stop::Cancelled { cause: CancelCause::Deadline }))
+        );
+        assert_eq!(selected.storage.live(), 0);
+
+        let retry = self::resources();
+        let interval = IntegerInterval::construct(
+            Integer::zero(),
+            Integer::from(4_u64),
+            &retry.bounds,
+            &retry.storage,
+        )
+        .unwrap();
+        assert!(
+            matches!(retry.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), Some(&interval)),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
+            if matches!(*stop, Stop::Semantic(filament_exact::SemanticStop::Refused(filament_exact::Refusal::IntegerOutOfDomain { .. }))))
+        );
+        assert!(
+            matches!(retry.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+            Ok(Value::Integer(value)) if value == Integer::from(5_u64))
+        );
+    }
+
+    #[trace("interface-010-AC-3")]
+    #[test]
+    fn sequence_dispatch_cancellation_keeps_selected_expression_site() {
+        let mut resources = resources();
+        let frame = Frame::SequenceElement {
+            expression: ExpressionId(17),
+            position: 3,
+            scope: Scope {
+                function: FunctionId(0),
+                start: 0,
+                len: 0,
+                invocation: 0,
+            },
+        };
+        assert!(resources.visit(frame.site()).is_ok());
+        resources.bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(resources.visit(frame.site()),
+            Err(Failure::Scalar { site: Site::Expression(ExpressionId(17)), stop })
+            if *stop == (Stop::Cancelled { cause: CancelCause::Requested })));
+    }
+
+    #[trace("interface-010-AC-3", "interface-003-AC-2")]
+    #[test]
+    fn selected_discrete_stops_keep_expression_site_and_native_request() {
+        let mut resources = resources();
+        resources.limits.work = 0;
+        resources.limits.stack_frames = 0;
+        resources.limits.scratch_elements = 0;
+        let expression = ExpressionId(17);
+        let site = Site::Expression(expression);
+        let storage = resources.storage.clone();
+        let mut machine = Machine {
+            fixed_storage: storage.reserve(0).unwrap(),
+            storage,
+            checks: Checks {
+                expressions: Vec::new(),
+                returns: Vec::new(),
+            },
+            frames: Vec::new(),
+            values: Vec::new(),
+            arguments: Vec::new(),
+            bindings: Vec::new(),
+            touched_flags: Vec::new(),
+            touched: Vec::new(),
+            active_bindings: 0,
+            active_folds: 0,
+            projections: Vec::new(),
+            computed: Vec::new(),
+        };
+        for (result, expected) in [
+            (resources.visit(site), StepResource::Work),
+            (
+                machine.frame(
+                    Frame::SequenceElement {
+                        expression,
+                        position: 0,
+                        scope: Scope {
+                            function: FunctionId(0),
+                            start: 0,
+                            len: 0,
+                            invocation: 0,
+                        },
+                    },
+                    &resources,
+                ),
+                StepResource::Stack,
+            ),
+            (
+                machine.slot(&resources, site),
+                StepResource::ScratchElements,
+            ),
+            (
+                resources.reserve::<Value>(0, 1, site).map(|_| ()),
+                StepResource::ScratchElements,
+            ),
+        ] {
+            match result {
+                Err(Failure::Stop(stop)) => {
+                    assert_eq!(stop.site, Some(site.into()));
+                    assert_eq!(stop.resource, expected);
+                    assert_eq!(stop.limit, Some(0));
+                    assert_eq!(stop.spent, 0);
+                    assert_eq!(stop.requested, Integer::one());
+                }
+                _ => panic!("expected a discrete resource refusal"),
+            }
+        }
+        assert!(machine.frames.is_empty());
+        assert_eq!(resources.storage.live(), 0);
+        resources.bounds.cancel().cancel(CancelCause::Requested);
+        assert!(
+            matches!(resources.visit(site), Err(Failure::Scalar { site: Site::Expression(ExpressionId(17)), stop })
+            if *stop == (Stop::Cancelled { cause: CancelCause::Requested }))
+        );
+    }
+
+    #[trace("interface-003-AC-3", "interface-008-AC-3")]
+    #[test]
+    fn completed_payload_storage_does_not_debit_next_invocation_scratch() {
+        let previous = InvocationWorkspace::new(100, 20).unwrap();
+        let published = previous.storage.reserve(80).unwrap();
+        assert_eq!(previous.storage.live(), 100);
+        let next = InvocationWorkspace::new(100, 20).unwrap();
+        assert_eq!(next.storage.live(), 20);
+        drop(previous);
+        assert_eq!(published.bytes(), 80);
+        drop(published);
     }
 }

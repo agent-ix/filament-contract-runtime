@@ -1,73 +1,55 @@
 ---
 id: FR-006
-title: "Return typed exact outcomes under metered scalar accounting"
+title: "Return typed exact outcomes under bounded execution"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-contract-runtime/FR-002
     type: depends_on
 ---
-# FR-006: Return typed exact outcomes under metered scalar accounting
+# FR-006: Return typed exact outcomes under bounded execution
 
 ## Description
 
-When a generated oracle evaluates a complete-V1 scalar operator through the optional `exact`
-feature, the runtime shall consume the authoritative `filament-exact` outcome and metering
-contracts for every charge named by
-`filament.value.accounting/v1` in agent-ix/filament-specification
-(`proposals/filament-v1/definitions/value-accounting.md`). The runtime consumes the kernel
-implementation of that definition: values and outcome kinds agree with the
-filament-spec-language authority (FR-007), and charge schedules are taken from the QSpec definition.
+When a generated oracle evaluates a complete-V1 scalar operation through the optional
+`exact` feature, the runtime shall consume the authoritative `filament-exact` value
+bounds and typed stop contract. Semantic values and refusals agree with the language
+authority (FR-007). Cancellation and physical storage admission propagate directly
+from the operation's actual execution context.
 
 ## Inputs
 
-- Operands of one exact scalar family, a declared result domain where the family has one, and a
-  `ScalarLimits` tuple with the ten counters in `ScalarLimitsV1` field order.
-- Optionally, one injected denial naming a charge point and a 1-based occurrence.
+- Operands and the declared result domain, where applicable.
+- Shared immutable `&Bounds` and owner-local `&StorageBudget`. Operation entry
+  points borrow the caller's context and retain the original cancellation handle.
 
 ## Outputs
 
-- `Outcome<T>`: `Completed(T)`, `Undefined(Undefined)`, `Refused(Refusal)` or
-  `Incomplete(Incomplete)`, plus the admitted charge sequence and consumed counters on the `Meter`.
-- Ill-typed operand combinations are reported before evaluation, beside the outcome, as `IllTyped`.
+- The shared `Outcome<T>` is either `Completed(T)` or `Stopped(Stop)`. The
+  typed stop distinguishes value-limit, cancellation, semantic and physical failures.
+- Static ill-typed operand combinations retain their typed diagnostic at the
+  applicable checking boundary.
 
 ## Behavior
 
-- A completed `false` is a value, never a refusal. `Undefined`, `Refused` and `Incomplete` carry
-  closed, typed reasons; no variant carries a message string.
-- When the `exact` feature consumes `filament-exact` under FR-275, the runtime SHALL consume its
-  typed `Outcome::Refused(Refusal)` directly and SHALL define no separate refusal record or
-  code/cause mapping. RT imports the typed kernel outcome directly in its consumers;
-  FR-275 defines that boundary. The kernel owns
-  `Refusal::code()` and `Refusal::cause()` under [filament-exact FR-096-AC-8](ix://agent-ix/filament-exact/FR-096).
-- Each charge is decided before the work it pays for, and each size amount is derived before the
-  value it measures is materialized. A denied charge consumes nothing and exposes no partial value.
-- The kernel owns meter storage and accounting. Its bounded diagnostic charge log is exposed
-  under `filament-exact`'s `test-support` feature. Until IR-349 removes the local meter, its
-  admitted-charge sequence and `CHARGE_LOG_CAPACITY` remain governed by the runtime meter contract. After
-  that removal, RT shall consume the kernel's test-support diagnostic log rather than require
-  a production log or define a local capacity constant. Consumed counters remain exact.
-- Size counters are high-water marks; `work_units` and `result_units` are cumulative. The
-  `Incomplete` record names the first unavailable counter in field order, its limit, the consumed
-  amount before the charge, the exact denied amount (a mathematical integer) and the charge point.
-- Result-domain membership is decided without a charge, after the arithmetic charges and before
-  retention; an out-of-domain result is refused with no result unit.
-- An injected denial at `(point, occurrence)` yields `Incomplete` on `work_units` at that point with
-  counters unchanged by the denied charge. Its precedence over a real short counter, the contents
-  of its record and how occurrences are counted are FR-010.
-- What the meter holds at an `Undefined` or `Refused` stop, the atomicity of one charge, the
-  field-order scan over a charge's own size vector, the value and truncation behavior of
-  `CHARGE_LOG_CAPACITY`, and exact derived charge requests are FR-011.
-- The `exact` surface uses no host floating point, no `std`, no `unsafe` and no intentional panic
-  path, and is re-exported from private modules only.
+- A completed Boolean false is a value. A stop exposes no partial value or verdict.
+- The kernel checks semantic operand/result bounds and raw-input constraints, and
+  admits operation-specific workspace before growing it. The workspace owner
+  releases temporary storage on departure and transfers retained leases with values.
+- Cancellation propagates the observed cause. No failure is recovered by translating
+  a stop into a generic semantic refusal. Semantic undefinedness and typed refusals
+  retain their nested cause, including checked invariants and loss on completed values.
+- Result-domain checking and mathematical operator semantics remain authoritative.
+  A value-limit refusal carries the kernel's typed limit, bound and needed information.
+- The optional exact surface remains no_std, without unsafe code or intentional panic.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-006-AC-1 | The four outcome dispositions are distinct; completed `false` is a value. `Refusal` and `Undefined` are closed enums; `Incomplete` is a typed record whose reason uses the closed `LimitKind` and `ChargePoint` enums. The runtime consumes these kernel types directly under FR-275. | Test (TC-016) |
-| FR-006-AC-3 | Every charge point and limit kind round-trips its QSpec spelling; charges precede work; size counters are high-water, work/result cumulative; the first short counter in field order is reported with the exact denied amount. | Test (TC-016, TC-017) |
-| FR-006-AC-4 | An injected denial at any admitted charge point yields `Incomplete` on `work_units` naming that point, with no result units and no partial value. | Test (TC-017) |
-| FR-006-AC-6 | Inspection identifies [filament-exact FR-096-AC-8](ix://agent-ix/filament-exact/FR-096) as the owner of `Refusal::code()` and `Refusal::cause()` for the twelve kernel refusal causes and `CheckedInvariant`. Under FR-275, RT consumes the typed kernel `Outcome::Refused(Refusal)` directly, with no RT record or code/cause mapping. | Inspection |
+| FR-006-AC-1 | Completed true and false are values. Each stopped operation carries the original kernel Stop variant and cause, including semantic undefinedness/refusal, value-limit, cancellation, and physical denial. The runtime uses the owner types directly. | Test (TC-016) |
+| FR-006-AC-3 | Consumer operations use the caller's semantic bounds and storage owner, distinguish value-limit from physical storage/allocator failure, and expose neither a partial result nor leaked temporary storage on denial. | Test (TC-017) |
+| FR-006-AC-4 | Cancellation before or during a selected operation propagates its observed cause directly, with no partial value or later selected operation. | Test (TC-017, TC-031) |
+| FR-006-AC-6 | Inspection identifies filament-exact as the owner of typed semantic refusal and checked-invariant causes. RT preserves the owner cause without a separate vocabulary or lossy mapping. | Inspection |
 | FR-006-AC-7 | Inspection of `src/exact/` finds no host floating-point types, fields, casts or operations in the exact surface, including `f32` and `f64` uses. | Inspection |
 | FR-006-AC-8 | With `exact` enabled and `std` disabled, the runtime builds for `thumbv7em-none-eabi` with the root `rust-toolchain.toml` compiler through the `build-exact-no-std-msrv` row of `make test-features`. | compile-time-check (TC-199, `make test-features`) |
 | FR-006-AC-9 | Every public item exposed through `filament_contract_runtime::exact` is re-exported by `src/exact/mod.rs` from a private child module; child module paths are inaccessible to consumers. | compile-time-check |
@@ -97,44 +79,15 @@ equivalent criteria; they must never pass vacuously against an absent directory.
 
 ## Kernel ownership
 
-The runtime shall consume `filament-exact` directly for kernel outcomes, charges and scalar
-operations; it shall define no replacement kernel or re-export path ([FR-275](./FR-275-single-exact-kernel.md)).
-The criteria above remain obligations on that consumed behavior. They do not require RT-local
-kernel tests. [The exact matrix](../matrix/tests.md) records current local evidence separately
-from its disposition after the implementation removes the copy.
-
-FR-006-AC-1 is checked by `tests/exact_outcome_consumer.rs` through the runtime's
-`evaluate_boolean_short_circuit` path. It distinguishes both completed Boolean values from
-`Undefined`, `Refused`, and `Incomplete`, and exhaustively matches the consumed kernel reason
-types so a new variant requires an RT consumer decision. The owner declarations are
-`filament_exact::Outcome`, `Undefined`, `Refusal`, and `Incomplete` in
-`filament-exact/src/outcome.rs`, with `LimitKind` and `ChargePoint` in
-`filament-exact/src/accounting.rs`. `Incomplete` is a struct, not an enum; its
-typed reason fields use those closed enums. TC-016 retains the RT consumer
-check of this criterion. FR-006-AC-3 is checked by the traced RT consumer tests in
-`tests/exact_outcome_consumer.rs` and `tests/exact_accounting_consumer.rs`: they compare and
-round-trip the consumed charge-point and limit-kind enums against QSpec's published vectors,
-including `equality.plan-form`; exercise the corrected arithmetic denial before result work;
-and check high-water and cumulative counters and the first short counter's exact denied amount.
-The kernel owner evidence for those same behaviors is FR-368-AC-1/2 and FR-359-AC-6/7.
-
-Owner evidence covers only matching subsets: [filament-exact FR-096-AC-8](ix://agent-ix/filament-exact/FR-096) owns
-kernel refusal codes and causes; `FR-362-AC-11` covers public scalar outcome stops;
-`FR-368-AC-1` and `FR-368-AC-2` cover the charge and limit vocabularies;
-`FR-359-AC-6` and `FR-359-AC-7` cover counter order and consumption;
-`FR-358-AC-1`, `FR-358-AC-2` and `FR-358-AC-8` through `FR-358-AC-11` cover named denial
-and the bounded test-support log. `FR-361-AC-7` through `FR-361-AC-9` cover the specified
-large-work allocation cases. The kernel code/cause mapping belongs to that owner AC; the
-diagnostic record belongs to `ix://agent-ix/filament-spec-language/FR-096`. These one-crate tests
-do not establish ill-typed caller behavior or RT/FSL agreement; those remain explicit in the matrix.
-
-This amendment deletes no implementation or test. The remaining local kernel copy is IR-349
-work; remaining RT evaluation-residue deletion is open IR-349 step 2 and IR-583 (backlog) work. QSL-358 is
-Done and covered FSL-side extraction, not the remaining RT deletion. Neither copy is RT-owned
-by remaining present. IR-430 is Done and covered removal of RT agreement tests; the remaining
-filament-integration agreement work has open filament-integration ticket IR-669.
+FR-275 requires direct consumption of the kernel's value, bounds, storage and
+outcome types. TC-016 exercises the runtime Boolean consumer, and TC-017 and
+TC-031 exercise actual bounded operation and cancellation failures at runtime
+consumer boundaries. Upstream kernel tests establish arithmetic and workspace
+details at their owning operations. Cross-language semantic agreement remains
+a separate integration obligation.
 
 ## Dependencies
 
-- **Upstream**: [FR-002](../../core/functional/FR-002-safe-operators.md);
-  `ix://agent-ix/filament-specification` (`value-accounting.md`).
+- [FR-002](../../core/functional/FR-002-safe-operators.md)
+- [FR-275](./FR-275-single-exact-kernel.md)
+- filament-exact bounded operations and the standard's value limits and stops.

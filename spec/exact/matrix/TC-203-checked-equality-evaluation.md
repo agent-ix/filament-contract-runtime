@@ -11,17 +11,18 @@ relationships:
 ## Description
 
 Inspect RT's ownership boundary for checked equality after the runtime has removed its duplicate
-evaluator. The remaining behavioral Kani proof is tracked by FR-277-AC-7.
+evaluator. FR-277-AC-7 specifies the bounded consumer evidence.
 
 ## Test Procedure
 
-1. Inspect the locked FSV evaluator's direct call to `filament_exact::planned_equality_with_plan` on
+1. Inspect the locked FSV evaluator's direct call to the bounded kernel equality entry on
 the evaluated operands and its use of that call's Boolean relation. Confirm RT has no local
 `CheckedEquality` or pair walker (FR-277-AC-8).
-2. Run the separate titan Kani proof for FR-277-AC-7; TC-203 grants no proof credit before that
-lane supplies its evidence.
+2. Exercise the existing bounded operand population with equal and unequal operands, insufficient
+workspace and cancellation. Verify the shared relation or original stop and temporary lease release
+(FR-277-AC-7).
 
 ## Expected Results
 
-Inspection confirms FSV directly consumes the kernel equality plan and RT defines no local
-checked-equality evaluator or pair walker. FR-277-AC-7 remains owned by the titan Kani lane.
+Inspection confirms FSV directly consumes the kernel equality operation and RT defines no local
+checked-equality evaluator or pair walker. Proof credit requires the actual owning proof run.

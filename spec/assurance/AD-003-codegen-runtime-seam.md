@@ -52,7 +52,7 @@ The implemented RT surface is established by `src/lib.rs`, `src/scalar/mod.rs`,
 | --- | --- | --- |
 | Contract identity, observations, verdicts and campaign accounting | RT default core | CG `src/strategy/harness.rs`, `src/strategy/v2_numeric.rs` and `src/strategy/bound/generation.rs` emit the RT paths |
 | Lazy Boolean and backend negotiation | RT `scalar`, feature `exact` | CG `src/core/profile.rs` tests the lazy connective; scalar emitters use the owner module |
-| Exact scalars, values, outcomes and metering | `filament-exact` | CG imports the owner directly; RT imports the same owner for its kept scalar and expression code |
+| Exact scalars, values, outcomes and bounded operation context | `filament-exact` | CG imports the owner directly; RT imports the same owner for its scalar, expression and monitor code. The bounded context is shared at entry and the subsequent generated-code migration adopts that owner interface. |
 | Type environment, equality and object closure | `filament-semantic-value` | CG `src/oracle/equality/` and `src/oracle/function/owner_path.rs` name the shared owner directly |
 | Function application remaining in RT | RT's temporary expression port | AD-002 and the IR-1009 exception govern this existing public surface; shared-owner CG paths do not make RT's port a second semantic authority |
 | Generated manifest and emitted source compilation | CG | CG owns manifest generation and compilation against its selected Cargo dependencies; runtime keeps no consumer-version record |

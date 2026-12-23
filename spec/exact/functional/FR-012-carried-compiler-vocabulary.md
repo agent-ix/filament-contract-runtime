@@ -101,8 +101,7 @@ consumes FSV's checked graph and units directly. The R-3 definition cutover cons
 - **`Dimension` and `CompoundUnit` are normalized value identities.** Exponents are never zero, the
   empty map is the sole dimensionless value, terms are ascending by node key, and structural
   equality is value equality — two compound units are equal exactly when they denote the same unit.
-- The whole vocabulary is inert: carrying it charges nothing, and no item in it reads or writes a
-  `Meter`.
+- The whole vocabulary is inert. Carrying it performs no evaluation and accesses no execution context.
 
 ## Acceptance Criteria
 

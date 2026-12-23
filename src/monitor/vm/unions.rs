@@ -9,6 +9,7 @@ use filament_exact::ValueArc;
 
 use ix_trace_rs::implements;
 impl Machine {
+    #[implements("interface-011-AC-2", "interface-011-AC-3")]
     pub(super) fn equality(
         &mut self,
         program: &Program,
@@ -46,11 +47,15 @@ impl Machine {
         else {
             return Err(broken(site, Broken::Address));
         };
-        let outcome = match checked.evaluate(program.types(), left, right, &mut resources.scalar) {
+        let outcome = match checked.evaluate(
+            program.types(),
+            left,
+            right,
+            &resources.bounds,
+            &resources.storage,
+        ) {
             Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value)),
-            Outcome::Incomplete(cause) => Outcome::Incomplete(cause),
-            Outcome::Refused(cause) => Outcome::Refused(cause),
-            Outcome::Undefined(cause) => Outcome::Undefined(cause),
+            Outcome::Stopped(stop) => Outcome::Stopped(stop),
         };
         self.computed_result(outcome, site, resources)
     }
@@ -77,22 +82,21 @@ impl Machine {
             .values
             .pop()
             .ok_or_else(|| broken(site, Broken::ValueStack))?;
-        let Value::Union(owner) = resolve(
+        let value = resolve(
             program,
             supplied,
             &self.projections,
             &self.computed,
             operand,
             site,
-        )?
-        else {
+        )?;
+        let Value::Union(owner) = value else {
             return Err(broken(site, Broken::Projection));
         };
         match &node.operation {
             Operation::UnionIs { variant, .. } => {
-                // Selecting a union arm has no native scalar retention charge (FR-378).
                 let value = owner.member().variant() == variant;
-                self.value(Operand::BooleanConstant(value), resources)
+                self.boolean_result(value, site, resources)
             }
             Operation::UnionPayload {
                 variant, position, ..
@@ -101,13 +105,13 @@ impl Machine {
                     return Err(broken(site, Broken::Projection));
                 }
                 let owner = ValueArc::clone(owner);
-                self.slot(resources)?;
+                self.slot(resources, site)?;
                 let index = self.projections.len();
                 self.projections.push(Projection::Union {
                     owner,
                     position: *position,
                 });
-                self.value(Operand::Projection(index), resources)
+                self.value(Operand::Projection(index), resources, site)
             }
             _ => Err(broken(site, Broken::Address)),
         }
