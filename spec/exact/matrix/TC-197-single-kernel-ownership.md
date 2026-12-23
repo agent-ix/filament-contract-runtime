@@ -26,11 +26,11 @@ Every procedure below remains required and planned until its full end-state evid
    `UnitTable::get(UnitId)`, `TypeEnvironment::object_type(EffectiveId)`,
    `EnumMemberIndex::resolve(VariantId)` and `EnumDeclaration` directly, with no RT-owned
    identity resolver, enum or object-type registry, FSV owner copy or adapter (FR-275-AC-2).
-2. Read `Cargo.toml`; expect `filament-exact` and `filament-semantic-value` optional, enabled only by `exact`,
-   each using its own Git repository at one source shared with the other consumers of that crate (on `main`, a
+2. Read `Cargo.toml` and `Cargo.lock`; expect `filament-exact` and `filament-semantic-value` optional, enabled only by `exact`,
+   each using its own Git repository at one source shared with the other consumers of that crate in the build (on `main`, a
    `rev` of a commit on that repository's `main` until the project release, then a release `tag`), and no
    `branch`, `path` or `[patch]`
-   (FR-275-AC-3, FR-275-AC-4).
+   in `Cargo.toml`, and each resolved from that one source in `Cargo.lock` (FR-275-AC-3, FR-275-AC-4).
 3. Inspect the committed `Cargo.lock`; expect exactly one entry each for `filament-exact`,
    `filament-semantic-value`, `filament-canonical` and `filament-canonical-derive` (FR-275-AC-5).
    Run `make deny` separately for the retained cargo-deny source, licence and ban policy;

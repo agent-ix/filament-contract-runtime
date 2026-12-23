@@ -295,7 +295,7 @@ FSL lane), so the end state names those repositories, not the FSL repository.
 
 | Edge | Kind | Today | End |
 | --- | --- | --- | --- |
-| RT to `filament-exact` | normal, optional (`exact`), git `branch = "main"` on its own repository | declared on the `agent-ix/filament-exact` repository and used by `src/exact` | retained; one lock entry |
+| RT to `filament-exact` | normal, optional (`exact`), git on its own repository, `rev` of a `main` commit until the project release, then a release `tag` | declared on the `agent-ix/filament-exact` repository and used by `src/exact` | retained; one lock entry |
 | RT to `filament-semantic-value` | same, own repository | consumed by scalar stop handling and the expression implementation; one lock entry | retained shared owner |
 | RT to the evaluation leaf crate | same, own repository (Q-1: IR-583 interface, IR-590 implementation) | absent | added in step 5 after the usable `no_std` implementation passes RT target acceptance, with deletion of the `expression` items; one lock entry |
 | RT to `filament-canonical` | transitive, through `filament-semantic-value` (git, own repository, adds `sha2`, `ryu-js`, `serde`, `thiserror`) | resolved under `exact`; own-repository source and licence exceptions admitted | retained while semantic-value is consumed |
@@ -314,8 +314,9 @@ FSL lane), so the end state names those repositories, not the FSL repository.
   already request it. The module names `text`, `composite` and `outcome` are not created: nothing is left to
   put in them.
 - D. Dependency spelling is FR-275's, applied to each of the three direct shared crates and naming that crate's own
-  repository: git, `branch = "main"`, optional,
-  no `rev`, `tag` or `path`, no committed `[patch]`, one lock entry.
+  repository: git, one source shared with every other consumer of that crate in the build (on `main`, a `rev`
+  naming a commit of that repository's `main` until the project release, then a release `tag`), optional,
+  no `branch` or `path`, no committed `[patch]`, one lock entry.
 - E. Tests follow the code: a test of a deleted item is deleted with it; a test of a kept item stays; a
   matrix row whose evidence leaves keeps a planned status with the reason (FR-275-AC-15).
 
@@ -390,10 +391,10 @@ msrv size deny deny-mutations test kani kani-mutations` (`make ci` stops at `spe
 foundation slice did), plus `make spec` with no more than 56 unbacked and 5 contradicted. CG gate: CG's tests
 build every generator's output against the RT head (AD-003 generated-source compilation boundary). A step that deletes an item has a paired CG
 PR for the same item, and the order is forced, not chosen. CG builds `--locked` against this crate's
-`branch = "main"` unless a local patch is active (its Makefile drops `--locked` when `.cargo/config.toml`
+`rev` of a commit on its `main` (a release `tag` after the project release) unless a local patch is active (its Makefile drops `--locked` when `.cargo/config.toml`
 exists), so a CG PR cannot lock to an RT commit that is not yet on RT main. The RT PR therefore merges
 first; CG main stays on its old lock and stays green; the paired CG PR is developed and gated against the
-RT branch with `make use-local` (patch active, no `--locked`), then lands after the RT merge with its lock
+RT branch with `make use-local` (patch active, no `--locked`), then lands after the RT merge with its `rev` and lock
 bumped. No shim is involved: CG never consumes a half-migrated RT main, because its lock only moves in the
 CG PR that adopts the new paths.
 
