@@ -12,6 +12,15 @@ use filament_exact::{
 };
 use ix_trace_rs::trace;
 use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The kernel destroys values through one process-wide queue: a drop made while
+/// another thread drains it returns before its storage is released. Every test
+/// here holds this guard so that `live()` is exact right after a drop.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 const KINDS: [CollectionKind; 4] = [
     CollectionKind::Sequence,
@@ -80,6 +89,7 @@ fn representations(value: &Value, expected: &[(i64, u32)]) {
 #[test]
 #[trace("FR-008-AC-11")]
 fn retained_decimal_representations_and_equality_follow_each_collection_kind() {
+    let _serial = serial();
     for (kind, expected, equal) in [
         (
             CollectionKind::Sequence,
@@ -134,6 +144,7 @@ fn retained_decimal_representations_and_equality_follow_each_collection_kind() {
 #[test]
 #[trace("FR-008-AC-3", "FR-008-AC-10")]
 fn distinct_member_cardinality_and_semantic_result_limits_are_separate() {
+    let _serial = serial();
     for kind in KINDS {
         let count = if matches!(kind, CollectionKind::Set | CollectionKind::OrderedSet) {
             2
@@ -190,6 +201,7 @@ fn distinct_member_cardinality_and_semantic_result_limits_are_separate() {
 #[test]
 #[trace("FR-008-AC-3")]
 fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements() {
+    let _serial = serial();
     for kind in KINDS {
         let mut values = input();
         values[3] = Value::Integer(Integer::one());
@@ -256,6 +268,7 @@ fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements()
 #[test]
 #[trace("FR-008-AC-3", "FR-006-AC-3")]
 fn collection_storage_denial_is_physical_and_retry_succeeds() {
+    let _serial = serial();
     let limits = bounds();
     let owner = StorageBudget::new(StorageClass::Builder, 0);
     assert!(matches!(
@@ -299,6 +312,7 @@ fn option(payload: Option<i64>) -> Value {
 #[test]
 #[trace("FR-008-AC-4")]
 fn option_keys_rank_none_before_present_and_set_bag_order_is_canonical() {
+    let _serial = serial();
     let limits = bounds();
     let owner = storage();
     assert_eq!(
