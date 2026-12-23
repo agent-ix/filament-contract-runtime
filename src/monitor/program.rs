@@ -483,19 +483,6 @@ pub(super) fn preparation_order<T: Ord>(
     Ok(left.len().cmp(&right.len()))
 }
 
-/// Swap `low` with the later `high` without the panicking path of
-/// `slice::swap`.
-fn exchange<T>(values: &mut [T], low: usize, high: usize) -> Result<(), ProgramRefusal> {
-    let (head, tail) = values
-        .split_at_mut_checked(high)
-        .ok_or_else(|| preparation_capacity(None))?;
-    let (Some(left), Some(right)) = (head.get_mut(low), tail.first_mut()) else {
-        return Err(preparation_capacity(None));
-    };
-    core::mem::swap(left, right);
-    Ok(())
-}
-
 /// Fallible, in-place heapsort over temporary admitted indexes. A stopped
 /// comparator exits immediately; the temporary index is never published.
 #[implements("interface-002-AC-3", "FR-276-AC-13")]
@@ -539,7 +526,7 @@ pub(super) fn preparation_sort<T>(
             {
                 break;
             }
-            exchange(values, root, child)?;
+            values.swap(root, child);
             root = child;
         }
         Ok(())
@@ -549,7 +536,7 @@ pub(super) fn preparation_sort<T>(
         sift(values, root, count, &mut compare)?;
     }
     for end in (1..count).rev() {
-        exchange(values, 0, end)?;
+        values.swap(0, end);
         sift(values, 0, end, &mut compare)?;
     }
     Ok(())

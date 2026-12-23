@@ -89,9 +89,7 @@ impl Fields {
                     .checked_add(1)
                     .ok_or_else(|| super::program::preparation_capacity(None))?;
             }
-            let (group, rest) = remaining
-                .split_at_checked(end)
-                .ok_or_else(|| super::program::preparation_capacity(None))?;
+            let (group, rest) = remaining.split_at(end);
             let declaration = parts
                 .types
                 .composite(owner, bounds, storage)
