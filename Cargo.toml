@@ -33,8 +33,8 @@ exact = ["alloc", "dep:filament-exact", "dep:filament-semantic-value", "dep:ix-t
 
 [dependencies]
 # These packages exchange types, so each resolves from one source shared by every consumer in the build.
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "0e82f6cec95b2016e9a387b4c171572e79fba23d", optional = true, default-features = false }
-filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "9608b6e00d6ba01999c978ddb2ac7fbb8e2cb2d2", optional = true, default-features = false }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "bf26df21553b4d750f670a63c461935fb949162e", optional = true, default-features = false }
+filament-semantic-value = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "1c7b56771bbc64cb83c3b08f6c9127322347e6b1", optional = true, default-features = false }
 ix-trace-rs = { version = "0.1", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3", optional = true }
 proptest = { version = "1.5.0", optional = true, default-features = false, features = ["std"] }
 serde = { version = "1.0.228", optional = true, default-features = false, features = ["alloc"] }
@@ -43,8 +43,8 @@ serde_json = { version = "1.0.151", optional = true, default-features = false, f
 trybox = { version = "0.1.2", optional = true, default-features = false }
 
 [dev-dependencies]
-fsv-failing-allocator = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "9608b6e00d6ba01999c978ddb2ac7fbb8e2cb2d2" }
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "0e82f6cec95b2016e9a387b4c171572e79fba23d", default-features = false }
+fsv-failing-allocator = { git = "https://github.com/agent-ix/filament-semantic-value", rev = "1c7b56771bbc64cb83c3b08f6c9127322347e6b1" }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "bf26df21553b4d750f670a63c461935fb949162e", default-features = false }
 proptest = { version = "1.5.0", default-features = false, features = ["std"] }
 serde_json = "1.0.151"
 ix-trace-rs = { version = "0.1", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
