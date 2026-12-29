@@ -118,7 +118,7 @@ dependencies = [
 name = "filament-contract-runtime"
 version = "0.1.2"
 dependencies = [
- "filament-exact",
+ "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
  "filament-semantic-value",
  "fsv-failing-allocator",
  "ix-trace-rs",
@@ -135,7 +135,7 @@ name = "filament-contract-runtime-exact-panic"
 version = "0.0.0"
 dependencies = [
  "filament-contract-runtime",
- "filament-exact",
+ "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
  "filament-semantic-value",
 ]
 
@@ -162,14 +162,33 @@ dependencies = [
 name = "filament-contract-runtime-kernel-api-check"
 version = "0.0.0"
 dependencies = [
- "filament-exact",
+ "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
  "ix-trace-rs",
 ]
 
 [[package]]
 name = "filament-exact"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?rev=263b765866a6be49cc60a44400cfb2a8471049ef#263b765866a6be49cc60a44400cfb2a8471049ef"
+source = "git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829#080647cedd09446a49981c8d00c12142b4b59829"
+dependencies = [
+ "allocator-api2",
+ "arrayvec",
+ "ix-trace-rs",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "once_cell",
+ "spin",
+ "thiserror",
+ "triomphe",
+ "trybox",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "filament-exact"
+version = "0.3.1"
+source = "git+https://github.com/agent-ix/filament-exact?rev=263b765866a6be49cc60a44400cfb2a8471049ef#080647cedd09446a49981c8d00c12142b4b59829"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -191,7 +210,7 @@ version = "0.1.6"
 source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2aace0f77a47efbdd6d21edb3d28a515b01f6036#2aace0f77a47efbdd6d21edb3d28a515b01f6036"
 dependencies = [
  "filament-canonical",
- "filament-exact",
+ "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=263b765866a6be49cc60a44400cfb2a8471049ef)",
  "ix-trace-rs",
  "thiserror",
  "triomphe",
