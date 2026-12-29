@@ -118,7 +118,7 @@ dependencies = [
 name = "filament-contract-runtime"
 version = "0.1.2"
 dependencies = [
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
+ "filament-exact",
  "filament-semantic-value",
  "fsv-failing-allocator",
  "ix-trace-rs",
@@ -135,7 +135,7 @@ name = "filament-contract-runtime-exact-panic"
 version = "0.0.0"
 dependencies = [
  "filament-contract-runtime",
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
+ "filament-exact",
  "filament-semantic-value",
 ]
 
@@ -162,7 +162,7 @@ dependencies = [
 name = "filament-contract-runtime-kernel-api-check"
 version = "0.0.0"
 dependencies = [
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=080647cedd09446a49981c8d00c12142b4b59829)",
+ "filament-exact",
  "ix-trace-rs",
 ]
 
@@ -186,31 +186,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "filament-exact"
-version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?rev=263b765866a6be49cc60a44400cfb2a8471049ef#080647cedd09446a49981c8d00c12142b4b59829"
-dependencies = [
- "allocator-api2",
- "arrayvec",
- "ix-trace-rs",
- "num-bigint",
- "num-integer",
- "num-traits",
- "once_cell",
- "spin",
- "thiserror",
- "triomphe",
- "trybox",
- "unicode-normalization",
-]
-
-[[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2aace0f77a47efbdd6d21edb3d28a515b01f6036#2aace0f77a47efbdd6d21edb3d28a515b01f6036"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=8f6d537f653056e4fa24fc1119e02a1e8fb1765a#8f6d537f653056e4fa24fc1119e02a1e8fb1765a"
 dependencies = [
  "filament-canonical",
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=263b765866a6be49cc60a44400cfb2a8471049ef)",
+ "filament-exact",
  "ix-trace-rs",
  "thiserror",
  "triomphe",
@@ -220,7 +201,7 @@ dependencies = [
 [[package]]
 name = "fsv-failing-allocator"
 version = "0.0.0"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=2aace0f77a47efbdd6d21edb3d28a515b01f6036#2aace0f77a47efbdd6d21edb3d28a515b01f6036"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=8f6d537f653056e4fa24fc1119e02a1e8fb1765a#8f6d537f653056e4fa24fc1119e02a1e8fb1765a"
 
 [[package]]
 name = "generic-array"
