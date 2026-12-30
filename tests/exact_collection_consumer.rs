@@ -222,7 +222,9 @@ fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements()
                     calls.set(2);
                     if cancel {
                         bounds.cancel().cancel(CancelCause::Deadline);
-                        Outcome::Completed(decimal(2, 0))
+                        Outcome::Stopped(Stop::Cancelled {
+                            cause: CancelCause::Deadline,
+                        })
                     } else {
                         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
                             Undefined::DivisionByZero,
@@ -264,10 +266,15 @@ fn collection_storage_denial_is_physical_and_retry_succeeds() {
     let _serial = serial();
     let limits = bounds();
     let owner = StorageBudget::new(StorageClass::Builder, 0);
+    let large_input = || {
+        std::iter::repeat_with(|| decimal(20, 1))
+            .take(32)
+            .collect::<Vec<_>>()
+    };
     assert!(matches!(
         form_collection(
             &ty(CollectionKind::Sequence, None),
-            input(),
+            large_input(),
             &limits,
             &owner
         ),
@@ -283,7 +290,7 @@ fn collection_storage_denial_is_physical_and_retry_succeeds() {
     assert!(matches!(
         form_collection(
             &ty(CollectionKind::Sequence, None),
-            input(),
+            large_input(),
             &limits,
             &storage()
         ),
