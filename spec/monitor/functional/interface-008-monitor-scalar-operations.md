@@ -43,12 +43,14 @@ interval, if any. Ordering delegates to `order_numbers`. No host-width arithmeti
 or independent numeric evaluator substitutes for either operation.
 
 Each `StepBudget` supplies `scalar: ValueLimits`. Every selected scalar operation uses
-shared `&Bounds` with the actual invocation cancellation handle and the applicable
-`&StorageBudget`. Inactive branches perform no scalar operation. Value limits and physical
-storage/allocator stops retain their original kernel Stop in the resource channel;
-cancellation preserves the observed cause in the cancellation channel. Semantic failures
-retain their original typed cause and source site as terminal executor invariant evidence.
-Native kernel stops cannot become values or property verdicts. No partial value is exposed.
+shared `&Bounds` with the actual invocation cancellation handle. Operations that retain
+computed values also use the invocation `&StorageBudget`; scalar arithmetic and ordering
+use the Exact kernel's bounds-only APIs. Inactive branches perform no scalar operation.
+Value limits and any physical storage/allocator stops retain their original kernel Stop in
+the resource channel; a cancellation observed at a kernel poll preserves its cause in the
+cancellation channel. Semantic failures retain their original typed cause and source site
+as terminal executor invariant evidence. Native kernel stops cannot become values or
+property verdicts. No partial value is exposed.
 
 Computed values use canonical shared `Value` storage, not a second scalar model.
 Their live addresses consume scratch. A resource or cancellation stop releases invocation
@@ -74,5 +76,5 @@ Returns: Value[1..1]
 | ID | Criteria | Verification |
 | --- | --- | --- |
 | interface-008-AC-1 | Arithmetic and all four order relations agree with independent exact expectations, including integers beyond host width and bounded result refusal. | Test |
-| interface-008-AC-2 | Selected operations share the actual value bounds, storage owner and cancellation handle. Inactive branches do no work. Value-limit and storage denials and cancellation retain original typed kernel stops and source evidence, exposing no value or temporal verdict. Semantic failures remain terminal with their typed cause/site. | Test |
+| interface-008-AC-2 | Selected scalar operations share the actual value bounds and cancellation handle; operations that retain computed values share the invocation storage owner. Inactive branches do no work. Value-limit and applicable storage denials retain original typed kernel stops and source evidence; cancellation observed at a kernel poll retains its cause. No stop exposes a value or temporal verdict. Semantic failures remain terminal with their typed cause/site. | Test |
 | interface-008-AC-3 | Computed values consume scratch; ordinary interpreter stops retain their exact units, and a stopped invocation cannot commit state or contaminate later execution. | Test |

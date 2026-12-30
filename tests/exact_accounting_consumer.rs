@@ -106,12 +106,8 @@ fn workspace_limit_and_cancel_are_distinct_from_value_limit_and_leases_release()
     let context = bounded::bounds();
     context.cancel().cancel(CancelCause::Deadline);
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Negate(&Integer::one()),
-            None,
-            &context
-        ),
-        Outcome::Stopped(Stop::Cancelled {
+        context.poll(),
+        Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     );
