@@ -207,11 +207,10 @@ impl Monitor {
                         cause,
                     }));
                 }
-                let state_lease = retain_value(&state, bounds, &workspace.storage, &self.retained)
+                let state_lease = retain_value(&state, bounds, &self.retained)
                     .map_err(|failure| self.failed(failure))?;
-                let results_lease =
-                    retain_value(&results, bounds, &workspace.storage, &self.retained)
-                        .map_err(|failure| self.failed(failure))?;
+                let results_lease = retain_value(&results, bounds, &self.retained)
+                    .map_err(|failure| self.failed(failure))?;
                 bounds
                     .poll()
                     .map_err(|stop| self.failed(vm::Failure::Kernel(stop)))?;

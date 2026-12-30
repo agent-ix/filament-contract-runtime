@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use filament_exact::{Bounds, Cancel, FieldValue, NodeKey, Stop, StorageBudget, Value, ValueArc};
+use filament_exact::{Bounds, Cancel, FieldValue, NodeKey, Stop, Value, ValueArc};
 use filament_semantic_value::supplied_membership::{
     MembershipPathArena, PathArenaCapacity, SuppliedAdmissionError,
 };
@@ -232,7 +232,7 @@ impl Monitor {
         let bounds = Bounds::new(budget.scalar, cancel.clone());
         let machine = vm::Machine::new(&self.program, budget, &bounds)
             .map_err(|failure| build_failure(&self.program, failure))?;
-        let workspace = machine
+        machine
             .workspace()
             .map_err(|stop| build_failure(&self.program, stop.into()))?;
         // Validate unchanged retained values against new semantic constraints,
