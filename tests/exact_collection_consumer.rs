@@ -177,10 +177,7 @@ fn distinct_member_cardinality_and_semantic_result_limits_are_separate() {
             &owner,
         );
         let value = result.completed().expect("exact semantic bound");
-        assert_eq!(
-            value.occ(&exact, &owner).unwrap().to_u64(),
-            Some(exact_count)
-        );
+        assert_eq!(value.occ(&exact).unwrap().to_u64(), Some(exact_count));
         drop(value);
         assert_eq!(owner.live(), 0);
         assert!(matches!(
