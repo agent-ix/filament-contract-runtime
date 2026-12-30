@@ -24,7 +24,7 @@ operations:
     semantics: execute the shared exact integer operation under explicit native operating limits
 invariants:
   - integer values are mathematical integers rather than host-width counters
-  - the shared leaf owns arithmetic, ordering and semantic bounds and workspace admission
+  - the shared leaf owns arithmetic, ordering and semantic bounds; Runtime owns workspace admission
   - native operating and cancellation stops remain distinct from temporal verdicts
   - the original typed kernel stop and source site are retained
 ```

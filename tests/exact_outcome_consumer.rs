@@ -105,12 +105,8 @@ fn bounded_quantity_refusal_keeps_owner_payload_when_forwarded() {
     };
     let ratio = |n| Rational::from_parts(&Integer::from(n), &Integer::one(), &limits).unwrap();
     let target = QuantityResultInterval::new(unit(), ratio(0_i64), ratio(1_i64));
-    let result = admit_quantity_result(
-        Quantity::new(ratio(2_i64), unit()),
-        &target,
-        &limits,
-    )
-    .unwrap();
+    let result =
+        admit_quantity_result(Quantity::new(ratio(2_i64), unit()), &target, &limits).unwrap();
     let Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
         reason @ Refusal::BoundedQuantityOutOfDomain { .. },
     ))) = result

@@ -14,14 +14,14 @@ use filament_exact::{IeeeOperationKind, IeeeWidth, Integer, IntegerInterval, Rou
 use ix_trace_rs::trace;
 #[path = "support/bounded.rs"]
 mod bounded;
-use bounded::{bounds, storage};
+use bounded::bounds;
 
 fn int(value: i128) -> Integer {
     Integer::from(value)
 }
 
 fn bound() -> IntegerInterval {
-    IntegerInterval::construct(int(0), int(1), &bounds(), &storage()).unwrap()
+    IntegerInterval::construct(int(0), int(1), &bounds()).unwrap()
 }
 
 /// A backend that implements everything a baseline item asks for: `Binary64`,

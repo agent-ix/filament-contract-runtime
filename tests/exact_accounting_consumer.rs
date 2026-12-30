@@ -45,19 +45,11 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
     let a = Integer::from(3_i64);
     let b = Integer::from(3_i64);
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            &context(4)
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, &context(4)),
         Outcome::Completed(Integer::from(9_i64))
     );
     assert!(matches!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            &context(3)
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, &context(3)),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 3,
@@ -78,11 +70,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         })
     ));
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Subtract(&a, &b),
-            None,
-            &context(2)
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, &context(2)),
         Outcome::Completed(Integer::zero())
     );
 }

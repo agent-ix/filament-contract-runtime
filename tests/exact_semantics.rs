@@ -163,14 +163,7 @@ fn tc_034_division_profiles_admit_only_exposed_member() {
             (DivisionMember::Remainder, 9, 10, 0, 5, None),
         ] {
             let domain = int_domain(lower, upper);
-            let result = divide(
-                profile,
-                member,
-                &int(a),
-                &int(b),
-                &domain,
-                &bounds(),
-            );
+            let result = divide(profile, member, &int(a), &int(b), &domain, &bounds());
             if let Some(expected) = expected {
                 assert_eq!(result, Outcome::Completed(int(expected)));
             } else {
