@@ -239,7 +239,7 @@ impl Monitor {
         // then atomically move the entire live aggregate to the new ceiling.
         // Outstanding MonitorStep leases remain linked to the same owner.
         self.state
-            .checked_retained_bytes(&bounds, &workspace.storage)
+            .checked_retained_bytes(&bounds)
             .map_err(|stop| build_failure(&self.program, stop.into()))?;
         if let Some(progress) = &self.progress {
             progress_bytes(progress, &bounds)
@@ -325,7 +325,7 @@ pub(super) fn retain_value(
     scratch: &StorageBudget,
     retained: &RetainedStorage,
 ) -> Result<RetainedLease, vm::Failure> {
-    let bytes = value.checked_retained_bytes(bounds, scratch)?;
+    let bytes = value.checked_retained_bytes(bounds)?;
     Ok(retained.reserve(filament_exact::length_amount(bytes))?)
 }
 

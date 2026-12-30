@@ -559,7 +559,7 @@ impl Resources {
 
     fn copy_value(&self, value: &Value, site: Site) -> Result<Value, Failure> {
         value
-            .checked_copy(&self.bounds, &self.storage)
+            .checked_copy(&self.bounds)
             .map_err(|stop| scalar_stop(site, stop))
     }
 
@@ -964,7 +964,7 @@ impl Machine {
         match &node.operation {
             Operation::Literal(value) => {
                 value
-                    .checked_retained_bytes(&resources.bounds, &resources.storage)
+                    .checked_retained_bytes(&resources.bounds)
                     .map_err(|stop| scalar_stop(site, stop))?;
                 self.value(Operand::Literal(expression), resources, site)
             }
@@ -2021,7 +2021,7 @@ fn admit_value(
     let Err(failure) = result else {
         drop(arena);
         value
-            .checked_retained_bytes(&resources.bounds, &resources.storage)
+            .checked_retained_bytes(&resources.bounds)
             .map_err(|stop| scalar_stop(site, stop))?;
         return Ok(());
     };

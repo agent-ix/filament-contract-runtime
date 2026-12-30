@@ -133,7 +133,7 @@ impl Monitor {
             layout.entries.on_event
         };
         delta_value
-            .checked_retained_bytes(&bounds, &workspace.storage)
+            .checked_retained_bytes(&bounds)
             .map_err(|stop| build_failure(&self.program, vm::Failure::Kernel(stop)))?;
         // Both routes admit the event captures before any source body executes.
         // The gap entry deliberately receives no event and owns all affected-instance semantics.
