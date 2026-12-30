@@ -261,7 +261,7 @@ fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements()
 }
 
 #[test]
-#[trace("FR-008-AC-3", "FR-006-AC-3")]
+#[trace("FR-008-AC-10", "FR-006-AC-3")]
 fn collection_storage_denial_is_physical_and_retry_succeeds() {
     let _serial = serial();
     let limits = bounds();
