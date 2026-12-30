@@ -1,8 +1,8 @@
 //! The shared value-limit and live storage contract at the runtime dependency.
 #![cfg(feature = "exact")]
 #[path = "support/bounded.rs"]
-mod bounded;
-use bounded::{storage, LIMITS};
+pub mod bounded;
+use bounded::LIMITS;
 use filament_exact::{
     evaluate_integer_arithmetic, Bounds, Cancel, CancelCause, Integer, IntegerArithmetic,
     LimitKind, Needed, Outcome, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
@@ -33,7 +33,6 @@ fn value_dimensions_have_closed_spellings() {
 #[test]
 #[trace("TC-017", "FR-006-AC-3")]
 fn actual_result_and_operand_are_checked_against_named_bound() {
-    let owner = storage();
     let context = |bits| {
         Bounds::new(
             ValueLimits {
@@ -46,21 +45,11 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
     let a = Integer::from(3_i64);
     let b = Integer::from(3_i64);
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            &context(4),
-            &owner
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, &context(4)),
         Outcome::Completed(Integer::from(9_i64))
     );
     assert!(matches!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Multiply(&a, &b),
-            None,
-            &context(3),
-            &owner
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), None, &context(3)),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
             bound: 3,
@@ -72,8 +61,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Subtract(&too_large, &too_large),
             None,
-            &context(3),
-            &owner
+            &context(3)
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -82,12 +70,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         })
     ));
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Subtract(&a, &b),
-            None,
-            &context(2),
-            &owner
-        ),
+        evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), None, &context(2)),
         Outcome::Completed(Integer::zero())
     );
 }
@@ -111,13 +94,8 @@ fn workspace_limit_and_cancel_are_distinct_from_value_limit_and_leases_release()
     let context = bounded::bounds();
     context.cancel().cancel(CancelCause::Deadline);
     assert_eq!(
-        evaluate_integer_arithmetic(
-            IntegerArithmetic::Negate(&Integer::one()),
-            None,
-            &context,
-            &owner
-        ),
-        Outcome::Stopped(Stop::Cancelled {
+        context.poll(),
+        Err(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     );

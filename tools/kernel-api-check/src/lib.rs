@@ -41,8 +41,8 @@
 mod tests {
     use filament_exact::{
         divide, modulo, Bounds, Cancel, DivisionMember, DivisionProfile, Integer, IntegerDomain,
-        NonZeroInteger, Outcome, PhysicalStop, SemanticStop, Stop, StorageBudget, StorageClass,
-        Undefined, Value, ValueLimits, ZeroDivisor,
+        NonZeroInteger, Outcome, SemanticStop, Stop, StorageBudget, StorageClass, Undefined, Value,
+        ValueLimits, ZeroDivisor,
     };
     use ix_trace_rs::trace;
 
@@ -60,7 +60,7 @@ mod tests {
 
     #[trace("FR-006-AC-3", "TC-017")]
     #[test]
-    fn owned_native_leaf_copy_keeps_its_storage_until_drop() {
+    fn owned_native_leaf_copy_preserves_contents_without_charging_callers() {
         let bounds = Bounds::new(
             ValueLimits {
                 integer_bits: 64,
@@ -81,16 +81,8 @@ mod tests {
             Value::bytes(&[1, 2, 3], &bounds, &fixtures).unwrap(),
             Value::string("abc", &bounds, &fixtures).unwrap(),
         ] {
-            assert!(matches!(
-                input.checked_copy(&bounds, &zero),
-                Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                    class: StorageClass::Retained,
-                    ..
-                }))
-            ));
+            let copied: Value = input.checked_copy(&bounds, &zero).unwrap();
             assert_eq!(zero.live(), 0);
-            let copied: Value = input.checked_copy(&bounds, &owner).unwrap();
-            assert!(owner.live() > 0);
             match &copied {
                 Value::Bytes(bytes) => assert_eq!(bytes.as_slice(), [1, 2, 3]),
                 Value::String(string) => assert_eq!(string.as_str(), "abc"),
@@ -122,7 +114,6 @@ mod tests {
             },
             Cancel::new(),
         );
-        let storage = StorageBudget::new(StorageClass::Workspace, 64 * 1024);
         let domain = IntegerDomain::Mathematical;
         let stopped = Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
             Undefined::DivisionByZero,
@@ -137,18 +128,18 @@ mod tests {
                 (DivisionMember::Remainder, 1_i64),
             ] {
                 assert_eq!(
-                    divide(profile, member, &ten, &zero, &domain, &bounds, &storage),
+                    divide(profile, member, &ten, &zero, &domain, &bounds),
                     stopped
                 );
                 assert_eq!(
-                    divide(profile, member, &ten, &three, &domain, &bounds, &storage),
+                    divide(profile, member, &ten, &three, &domain, &bounds),
                     Outcome::Completed(Integer::from(expected))
                 );
             }
         }
-        assert_eq!(modulo(&ten, &zero, &domain, &bounds, &storage), stopped);
+        assert_eq!(modulo(&ten, &zero, &domain, &bounds), stopped);
         assert_eq!(
-            modulo(&ten, &three, &domain, &bounds, &storage),
+            modulo(&ten, &three, &domain, &bounds),
             Outcome::Completed(Integer::one())
         );
     }

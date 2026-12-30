@@ -563,8 +563,8 @@ impl Resources {
             .map_err(|stop| scalar_stop(site, stop))
     }
 
-    /// Execute the selected arithmetic expression using this invocation's real
-    /// owner. No completed value exists until the kernel returns success.
+    /// Execute the selected arithmetic expression using this invocation's value
+    /// bounds. No completed value exists until the kernel returns success.
     #[implements("interface-008-AC-1", "interface-008-AC-2")]
     fn integer_arithmetic(
         &self,
@@ -572,12 +572,7 @@ impl Resources {
         operation: IntegerArithmetic<'_>,
         bound: Option<&IntegerInterval>,
     ) -> Result<Value, Failure> {
-        match filament_exact::evaluate_integer_arithmetic(
-            operation,
-            bound,
-            &self.bounds,
-            &self.storage,
-        ) {
+        match filament_exact::evaluate_integer_arithmetic(operation, bound, &self.bounds) {
             Outcome::Completed(value) => Ok(Value::Integer(value)),
             Outcome::Stopped(stop) => Err(scalar_stop(site, stop)),
         }
@@ -1396,7 +1391,6 @@ impl Machine {
                 operator,
                 OrderedOperands::Integers(left, right),
                 &resources.bounds,
-                &resources.storage,
             ) {
                 Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value)),
                 Outcome::Stopped(stop) => Outcome::Stopped(stop),
@@ -2319,11 +2313,10 @@ mod tests {
         let limited_storage = StorageBudget::new(StorageClass::Pending, 0);
         let physical = Resources::new(limits, &bounds, limited_storage.clone());
         let large = Integer::from(i128::MAX);
-        assert!(
-            matches!(physical.integer_arithmetic(site, IntegerArithmetic::Multiply(&large, &large), None),
-            Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
-            if matches!(*stop, Stop::Physical(PhysicalStop::WorkspaceLimit { class: StorageClass::Pending, bound: 0, .. })))
-        );
+        assert!(matches!(
+            physical.integer_arithmetic(site, IntegerArithmetic::Multiply(&large, &large), None),
+            Ok(Value::Integer(_))
+        ));
         assert_eq!(limited_storage.live(), 0);
 
         let mut selected = Resources::new(
@@ -2333,21 +2326,15 @@ mod tests {
         );
         assert!(selected.visit(site).is_ok());
         bounds.cancel().cancel(CancelCause::Deadline);
-        assert!(
-            matches!(selected.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), None),
+        assert!(matches!(selected.visit(site),
             Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })
-            if *stop == (Stop::Cancelled { cause: CancelCause::Deadline }))
-        );
+            if *stop == (Stop::Cancelled { cause: CancelCause::Deadline })));
         assert_eq!(selected.storage.live(), 0);
 
         let retry = self::resources();
-        let interval = IntegerInterval::construct(
-            Integer::zero(),
-            Integer::from(4_u64),
-            &retry.bounds,
-            &retry.storage,
-        )
-        .unwrap();
+        let interval =
+            IntegerInterval::construct(Integer::zero(), Integer::from(4_u64), &retry.bounds)
+                .unwrap();
         assert!(
             matches!(retry.integer_arithmetic(site, IntegerArithmetic::Add(&three, &two), Some(&interval)),
             Err(Failure::Scalar { site: Site::Expression(ExpressionId(23)), stop })

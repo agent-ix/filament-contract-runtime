@@ -40,7 +40,6 @@ fn ty(kind: CollectionKind, bound: Option<CardinalityBound>) -> CollectionType {
                 3,
                 RoundingMode::Exact,
                 &bounds(),
-                &storage(),
             )
             .unwrap()
             .unwrap(),
@@ -50,10 +49,7 @@ fn ty(kind: CollectionKind, bound: Option<CardinalityBound>) -> CollectionType {
 }
 
 fn decimal(coefficient: i64, scale: u32) -> Value {
-    Value::Decimal(
-        Decimal::from_coefficient(Integer::from(coefficient), scale, &bounds(), &storage())
-            .unwrap(),
-    )
+    Value::Decimal(Decimal::from_coefficient(Integer::from(coefficient), scale, &bounds()).unwrap())
 }
 
 fn input() -> Vec<Value> {
