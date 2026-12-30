@@ -2,7 +2,7 @@
 #![cfg(feature = "exact")]
 #[path = "support/bounded.rs"]
 mod bounded;
-use bounded::{storage, LIMITS};
+use bounded::LIMITS;
 use filament_exact::{
     evaluate_integer_arithmetic, Bounds, Cancel, CancelCause, Integer, IntegerArithmetic,
     LimitKind, Needed, Outcome, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
@@ -33,7 +33,6 @@ fn value_dimensions_have_closed_spellings() {
 #[test]
 #[trace("TC-017", "FR-006-AC-3")]
 fn actual_result_and_operand_are_checked_against_named_bound() {
-    let owner = storage();
     let context = |bits| {
         Bounds::new(
             ValueLimits {
@@ -49,8 +48,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Multiply(&a, &b),
             None,
-            &context(4),
-            &owner
+            &context(4)
         ),
         Outcome::Completed(Integer::from(9_i64))
     );
@@ -58,8 +56,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Multiply(&a, &b),
             None,
-            &context(3),
-            &owner
+            &context(3)
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -72,8 +69,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Subtract(&too_large, &too_large),
             None,
-            &context(3),
-            &owner
+            &context(3)
         ),
         Outcome::Stopped(Stop::ValueLimit {
             limit: LimitKind::IntegerBits,
@@ -85,8 +81,7 @@ fn actual_result_and_operand_are_checked_against_named_bound() {
         evaluate_integer_arithmetic(
             IntegerArithmetic::Subtract(&a, &b),
             None,
-            &context(2),
-            &owner
+            &context(2)
         ),
         Outcome::Completed(Integer::zero())
     );
@@ -114,8 +109,7 @@ fn workspace_limit_and_cancel_are_distinct_from_value_limit_and_leases_release()
         evaluate_integer_arithmetic(
             IntegerArithmetic::Negate(&Integer::one()),
             None,
-            &context,
-            &owner
+            &context
         ),
         Outcome::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
