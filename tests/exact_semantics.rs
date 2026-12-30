@@ -11,7 +11,7 @@ use filament_exact::{
 use ix_trace_rs::trace;
 
 #[path = "support/bounded.rs"]
-mod bounded;
+pub mod bounded;
 use bounded::bounds;
 
 fn int(value: i128) -> Integer {

@@ -1,7 +1,7 @@
 //! The shared value-limit and live storage contract at the runtime dependency.
 #![cfg(feature = "exact")]
 #[path = "support/bounded.rs"]
-mod bounded;
+pub mod bounded;
 use bounded::LIMITS;
 use filament_exact::{
     evaluate_integer_arithmetic, Bounds, Cancel, CancelCause, Integer, IntegerArithmetic,

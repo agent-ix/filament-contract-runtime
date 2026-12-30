@@ -13,7 +13,7 @@ use filament_contract_runtime::scalar::{
 use filament_exact::{IeeeOperationKind, IeeeWidth, Integer, IntegerInterval, RoundingMode};
 use ix_trace_rs::trace;
 #[path = "support/bounded.rs"]
-mod bounded;
+pub mod bounded;
 use bounded::bounds;
 
 fn int(value: i128) -> Integer {

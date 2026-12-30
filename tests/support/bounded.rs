@@ -13,6 +13,6 @@ pub(crate) const LIMITS: ValueLimits = ValueLimits {
 pub(crate) fn bounds() -> Bounds {
     Bounds::new(LIMITS, Cancel::new())
 }
-pub(crate) fn storage() -> StorageBudget {
+pub fn storage() -> StorageBudget {
     StorageBudget::new(StorageClass::Workspace, 128 * 1024 * 1024)
 }
