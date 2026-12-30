@@ -74,7 +74,7 @@ impl Monitor {
             )
             .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value, function, &bounds, &workspace)?;
+            self.step_values(&value, function, &bounds)?;
         let Value::Integer(boundary) = boundary else {
             return Err(self.failed(vm::Failure::Invariant {
                 site: vm::Site::Function(function),
@@ -160,7 +160,7 @@ impl Monitor {
         }
         .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value, function, &bounds, &workspace)?;
+            self.step_values(&value, function, &bounds)?;
         self.state = state;
         self.state_lease = state_lease;
         self.baseline = Some(event.reading.value);
@@ -191,7 +191,6 @@ impl Monitor {
         value: &Value,
         function: FunctionId,
         bounds: &Bounds,
-        workspace: &vm::InvocationWorkspace,
     ) -> Result<(Value, Value, RetainedLease, RetainedLease), MonitorFailure> {
         if let Value::Composite(tuple) = value {
             if let (
