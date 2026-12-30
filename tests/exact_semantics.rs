@@ -12,24 +12,22 @@ use ix_trace_rs::trace;
 
 #[path = "support/bounded.rs"]
 mod bounded;
-use bounded::{bounds, storage};
+use bounded::bounds;
 
 fn int(value: i128) -> Integer {
     Integer::from(value)
 }
 
 fn ratio(numerator: i128, denominator: i128) -> Rational {
-    Rational::from_parts(&int(numerator), &int(denominator), &bounds(), &storage()).unwrap()
+    Rational::from_parts(&int(numerator), &int(denominator), &bounds()).unwrap()
 }
 
 fn int_domain(lower: i128, upper: i128) -> IntegerDomain {
-    IntegerDomain::Bounded(
-        IntegerInterval::construct(int(lower), int(upper), &bounds(), &storage()).unwrap(),
-    )
+    IntegerDomain::Bounded(IntegerInterval::construct(int(lower), int(upper), &bounds()).unwrap())
 }
 
 fn decimal_target(mode: RoundingMode) -> DecimalType {
-    DecimalType::from_bounds(int(-100), int(100), 0, 0, mode, &bounds(), &storage())
+    DecimalType::from_bounds(int(-100), int(100), 0, 0, mode, &bounds())
         .unwrap()
         .unwrap()
 }
@@ -39,13 +37,12 @@ fn decimal_divide(
     denominator: i128,
     mode: RoundingMode,
 ) -> Outcome<filament_exact::DecimalResult> {
-    let left = Decimal::from_coefficient(int(numerator), 0, &bounds(), &storage()).unwrap();
-    let right = Decimal::from_coefficient(int(denominator), 0, &bounds(), &storage()).unwrap();
+    let left = Decimal::from_coefficient(int(numerator), 0, &bounds()).unwrap();
+    let right = Decimal::from_coefficient(int(denominator), 0, &bounds()).unwrap();
     evaluate_decimal(
         DecimalOperation::Divide(&left, &right),
         &decimal_target(mode),
         &bounds(),
-        &storage(),
     )
 }
 
@@ -127,7 +124,7 @@ fn tc_034_division_rounds_by_quotient_sign_and_records_exact_loss() {
             result
                 .loss()
                 .expect("inexact quotient")
-                .exact(&bounds(), &storage())
+                .exact(&bounds())
                 .unwrap(),
             exact
         );
@@ -140,13 +137,13 @@ fn tc_034_modulo_is_euclidean_in_all_sign_quadrants_and_refuses_outside_domain()
     let domain = int_domain(0, 2);
     for (a, b, expected) in [(7, 3, 1), (-7, 3, 2), (7, -3, 1), (-7, -3, 2)] {
         assert_eq!(
-            modulo(&int(a), &int(b), &domain, &bounds(), &storage()),
+            modulo(&int(a), &int(b), &domain, &bounds()),
             Outcome::Completed(int(expected)),
         );
     }
     let refused = int_domain(0, 1);
     assert!(
-        matches!(modulo(&int(-7), &int(3), &refused, &bounds(), &storage()), Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::ModuloOutOfDomain { domain }))) if domain.lower() == &int(0) && domain.upper() == &int(1))
+        matches!(modulo(&int(-7), &int(3), &refused, &bounds()), Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::ModuloOutOfDomain { domain }))) if domain.lower() == &int(0) && domain.upper() == &int(1))
     );
 }
 
@@ -173,7 +170,6 @@ fn tc_034_division_profiles_admit_only_exposed_member() {
                 &int(b),
                 &domain,
                 &bounds(),
-                &storage(),
             );
             if let Some(expected) = expected {
                 assert_eq!(result, Outcome::Completed(int(expected)));
