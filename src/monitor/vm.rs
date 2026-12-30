@@ -576,7 +576,6 @@ impl Resources {
             operation,
             bound,
             &self.bounds,
-            &self.storage,
         ) {
             Outcome::Completed(value) => Ok(Value::Integer(value)),
             Outcome::Stopped(stop) => Err(scalar_stop(site, stop)),
@@ -1396,7 +1395,6 @@ impl Machine {
                 operator,
                 OrderedOperands::Integers(left, right),
                 &resources.bounds,
-                &resources.storage,
             ) {
                 Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value)),
                 Outcome::Stopped(stop) => Outcome::Stopped(stop),

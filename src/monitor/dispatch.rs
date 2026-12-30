@@ -56,7 +56,6 @@ impl Monitor {
             IntegerArithmetic::Add(watermark.inclusive_boundary, &Integer::zero()),
             None,
             &bounds,
-            &workspace.storage,
         ) {
             Outcome::Completed(value) => Value::Integer(value),
             Outcome::Stopped(stop) => return Err(self.failed(vm::Failure::Kernel(stop))),
