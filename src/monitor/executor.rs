@@ -301,7 +301,7 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
     }
     let retained = RetainedStorage::new(filament_exact::length_amount(plan.budget.retained_bytes))
         .map_err(|stop| build_failure(&plan.program, stop.into()))?;
-    let state_lease = retain_value(&value, &bounds, &workspace.storage, &retained)
+    let state_lease = retain_value(&value, &bounds, &retained)
         .map_err(|failure| build_failure(&plan.program, failure))?;
     let state = value;
     Ok(Monitor {
@@ -322,7 +322,6 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
 pub(super) fn retain_value(
     value: &Value,
     bounds: &Bounds,
-    scratch: &StorageBudget,
     retained: &RetainedStorage,
 ) -> Result<RetainedLease, vm::Failure> {
     let bytes = value.checked_retained_bytes(bounds)?;
@@ -591,23 +590,19 @@ mod tests {
             },
             Cancel::new(),
         );
-        let scratch = StorageBudget::new(StorageClass::Workspace, 4096);
         let value = Value::Boolean(true);
-        let bytes =
-            filament_exact::length_amount(value.checked_retained_bytes(&bounds).unwrap());
+        let bytes = filament_exact::length_amount(value.checked_retained_bytes(&bounds).unwrap());
         let retained = RetainedStorage::new(bytes).unwrap();
-        let prior = retain_value(&value, &bounds, &scratch, &retained)
-            .ok()
-            .unwrap();
+        let prior = retain_value(&value, &bounds, &retained).ok().unwrap();
         assert!(
-            matches!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained),
+            matches!(retain_value(&Value::Boolean(false), &bounds, &retained),
             Err(vm::Failure::Kernel(Stop::Physical(PhysicalStop::WorkspaceLimit {
                 class: StorageClass::Retained, bound, requested: Needed::Exact(requested)
             }))) if bound == bytes && requested == bytes.saturating_mul(2))
         );
         assert_eq!(retained.live(), bytes);
         drop(prior);
-        assert!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained).is_ok());
+        assert!(retain_value(&Value::Boolean(false), &bounds, &retained).is_ok());
     }
 
     #[trace("interface-003-AC-3", "interface-008-AC-2")]

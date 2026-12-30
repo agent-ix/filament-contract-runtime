@@ -4,11 +4,11 @@
 mod bounded;
 use bounded::{bounds, storage, LIMITS};
 use filament_exact::{
-    compare_keys_bounded, construct_collection, form_collection, planned_equality, BoundViolation, Bounds,
-    Cancel, CancelCause, CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType,
-    Component, ConstructionCause, ConstructionRefusal, Decimal, DecimalType, Deferred, Integer,
-    LimitKind, Needed, OptionValue, Outcome, Refusal, RoundingMode, SemanticStop, Stop,
-    StorageBudget, StorageClass, Undefined, Value, ValueType,
+    compare_keys_bounded, construct_collection, form_collection, planned_equality, BoundViolation,
+    Bounds, Cancel, CancelCause, CardinalityBound, CheckedInvariantCause, CollectionKind,
+    CollectionType, Component, ConstructionCause, ConstructionRefusal, Decimal, DecimalType,
+    Deferred, Integer, LimitKind, Needed, OptionValue, Outcome, Refusal, RoundingMode,
+    SemanticStop, Stop, StorageBudget, StorageClass, Undefined, Value, ValueType,
 };
 use ix_trace_rs::trace;
 use std::cell::Cell;
@@ -102,7 +102,7 @@ fn retained_decimal_representations_and_equality_follow_each_collection_kind() {
     ] {
         representations(&form(kind, input()), expected);
         assert_eq!(
-            compare_keys_bounded(&decimal(20, 1), &decimal(110, 2), &bounds(), &storage()).unwrap(),
+            compare_keys_bounded(&decimal(20, 1), &decimal(110, 2), &bounds()).unwrap(),
             Some(std::cmp::Ordering::Greater)
         );
         let left = form(kind, vec![decimal(20, 1), decimal(110, 2)]);
@@ -312,7 +312,7 @@ fn option_keys_rank_none_before_present_and_set_bag_order_is_canonical() {
     let limits = bounds();
     let owner = storage();
     assert_eq!(
-        compare_keys_bounded(&option(None), &option(Some(1)), &limits, &owner).unwrap(),
+        compare_keys_bounded(&option(None), &option(Some(1)), &limits).unwrap(),
         Some(std::cmp::Ordering::Less)
     );
     for kind in [CollectionKind::Set, CollectionKind::Bag] {
