@@ -4,11 +4,11 @@
 mod bounded;
 use bounded::{bounds, storage, LIMITS};
 use filament_exact::{
-    compare_keys, construct_collection, form_collection, planned_equality, BoundViolation, Bounds,
-    Cancel, CancelCause, CardinalityBound, CheckedInvariantCause, CollectionKind, CollectionType,
-    Component, ConstructionCause, ConstructionRefusal, Decimal, DecimalType, Deferred, Integer,
-    LimitKind, Needed, OptionValue, Outcome, Refusal, RoundingMode, SemanticStop, Stop,
-    StorageBudget, StorageClass, Undefined, Value, ValueType,
+    compare_keys_bounded, construct_collection, form_collection, planned_equality, BoundViolation,
+    Bounds, Cancel, CancelCause, CardinalityBound, CheckedInvariantCause, CollectionKind,
+    CollectionType, Component, ConstructionCause, ConstructionRefusal, Decimal, DecimalType,
+    Deferred, Integer, LimitKind, Needed, OptionValue, Outcome, Refusal, RoundingMode,
+    SemanticStop, Stop, StorageBudget, StorageClass, Undefined, Value, ValueType,
 };
 use ix_trace_rs::trace;
 use std::cell::Cell;
@@ -102,13 +102,13 @@ fn retained_decimal_representations_and_equality_follow_each_collection_kind() {
     ] {
         representations(&form(kind, input()), expected);
         assert_eq!(
-            compare_keys(&decimal(20, 1), &decimal(110, 2), &bounds(), &storage()).unwrap(),
+            compare_keys_bounded(&decimal(20, 1), &decimal(110, 2), &bounds()).unwrap(),
             Some(std::cmp::Ordering::Greater)
         );
         let left = form(kind, vec![decimal(20, 1), decimal(110, 2)]);
         let right = form(kind, vec![decimal(110, 2), decimal(20, 1)]);
         assert_eq!(
-            planned_equality(&left, &right, &bounds(), &storage()),
+            planned_equality(&left, &right, &bounds()),
             Outcome::Completed(equal)
         );
         let Value::Collection(source) = form(kind, input()) else {
@@ -177,10 +177,7 @@ fn distinct_member_cardinality_and_semantic_result_limits_are_separate() {
             &owner,
         );
         let value = result.completed().expect("exact semantic bound");
-        assert_eq!(
-            value.occ(&exact, &owner).unwrap().to_u64(),
-            Some(exact_count)
-        );
+        assert_eq!(value.occ(&exact).unwrap().to_u64(), Some(exact_count));
         drop(value);
         assert_eq!(owner.live(), 0);
         assert!(matches!(
@@ -225,7 +222,9 @@ fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements()
                     calls.set(2);
                     if cancel {
                         bounds.cancel().cancel(CancelCause::Deadline);
-                        Outcome::Completed(decimal(2, 0))
+                        Outcome::Stopped(Stop::Cancelled {
+                            cause: CancelCause::Deadline,
+                        })
                     } else {
                         Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
                             Undefined::DivisionByZero,
@@ -262,15 +261,20 @@ fn type_mismatch_and_deferred_stops_retain_typed_cause_and_skip_later_elements()
 }
 
 #[test]
-#[trace("FR-008-AC-3", "FR-006-AC-3")]
+#[trace("FR-008-AC-10", "FR-006-AC-3")]
 fn collection_storage_denial_is_physical_and_retry_succeeds() {
     let _serial = serial();
     let limits = bounds();
     let owner = StorageBudget::new(StorageClass::Builder, 0);
+    let large_input = || {
+        std::iter::repeat_with(|| decimal(20, 1))
+            .take(32)
+            .collect::<Vec<_>>()
+    };
     assert!(matches!(
         form_collection(
             &ty(CollectionKind::Sequence, None),
-            input(),
+            large_input(),
             &limits,
             &owner
         ),
@@ -286,7 +290,7 @@ fn collection_storage_denial_is_physical_and_retry_succeeds() {
     assert!(matches!(
         form_collection(
             &ty(CollectionKind::Sequence, None),
-            input(),
+            large_input(),
             &limits,
             &storage()
         ),
@@ -312,7 +316,7 @@ fn option_keys_rank_none_before_present_and_set_bag_order_is_canonical() {
     let limits = bounds();
     let owner = storage();
     assert_eq!(
-        compare_keys(&option(None), &option(Some(1)), &limits, &owner).unwrap(),
+        compare_keys_bounded(&option(None), &option(Some(1)), &limits).unwrap(),
         Some(std::cmp::Ordering::Less)
     );
     for kind in [CollectionKind::Set, CollectionKind::Bag] {

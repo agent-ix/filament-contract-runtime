@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 use core::fmt;
 
-use filament_exact::{Bounds, Cancel, FieldValue, NodeKey, Stop, StorageBudget, Value, ValueArc};
+use filament_exact::{Bounds, Cancel, FieldValue, NodeKey, Stop, Value, ValueArc};
 use filament_semantic_value::supplied_membership::{
     MembershipPathArena, PathArenaCapacity, SuppliedAdmissionError,
 };
@@ -232,14 +232,14 @@ impl Monitor {
         let bounds = Bounds::new(budget.scalar, cancel.clone());
         let machine = vm::Machine::new(&self.program, budget, &bounds)
             .map_err(|failure| build_failure(&self.program, failure))?;
-        let workspace = machine
+        machine
             .workspace()
             .map_err(|stop| build_failure(&self.program, stop.into()))?;
         // Validate unchanged retained values against new semantic constraints,
         // then atomically move the entire live aggregate to the new ceiling.
         // Outstanding MonitorStep leases remain linked to the same owner.
         self.state
-            .checked_retained_bytes(&bounds, &workspace.storage)
+            .checked_retained_bytes(&bounds)
             .map_err(|stop| build_failure(&self.program, stop.into()))?;
         if let Some(progress) = &self.progress {
             progress_bytes(progress, &bounds)
@@ -301,7 +301,7 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
     }
     let retained = RetainedStorage::new(filament_exact::length_amount(plan.budget.retained_bytes))
         .map_err(|stop| build_failure(&plan.program, stop.into()))?;
-    let state_lease = retain_value(&value, &bounds, &workspace.storage, &retained)
+    let state_lease = retain_value(&value, &bounds, &retained)
         .map_err(|failure| build_failure(&plan.program, failure))?;
     let state = value;
     Ok(Monitor {
@@ -322,10 +322,9 @@ pub fn build(plan: BuildPlan, cancel: &Cancel) -> Result<Monitor, MonitorFailure
 pub(super) fn retain_value(
     value: &Value,
     bounds: &Bounds,
-    scratch: &StorageBudget,
     retained: &RetainedStorage,
 ) -> Result<RetainedLease, vm::Failure> {
-    let bytes = value.checked_retained_bytes(bounds, scratch)?;
+    let bytes = value.checked_retained_bytes(bounds)?;
     Ok(retained.reserve(filament_exact::length_amount(bytes))?)
 }
 
@@ -591,23 +590,19 @@ mod tests {
             },
             Cancel::new(),
         );
-        let scratch = StorageBudget::new(StorageClass::Workspace, 4096);
         let value = Value::Boolean(true);
-        let bytes =
-            filament_exact::length_amount(value.checked_retained_bytes(&bounds, &scratch).unwrap());
+        let bytes = filament_exact::length_amount(value.checked_retained_bytes(&bounds).unwrap());
         let retained = RetainedStorage::new(bytes).unwrap();
-        let prior = retain_value(&value, &bounds, &scratch, &retained)
-            .ok()
-            .unwrap();
+        let prior = retain_value(&value, &bounds, &retained).ok().unwrap();
         assert!(
-            matches!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained),
+            matches!(retain_value(&Value::Boolean(false), &bounds, &retained),
             Err(vm::Failure::Kernel(Stop::Physical(PhysicalStop::WorkspaceLimit {
                 class: StorageClass::Retained, bound, requested: Needed::Exact(requested)
             }))) if bound == bytes && requested == bytes.saturating_mul(2))
         );
         assert_eq!(retained.live(), bytes);
         drop(prior);
-        assert!(retain_value(&Value::Boolean(false), &bounds, &scratch, &retained).is_ok());
+        assert!(retain_value(&Value::Boolean(false), &bounds, &retained).is_ok());
     }
 
     #[trace("interface-003-AC-3", "interface-008-AC-2")]

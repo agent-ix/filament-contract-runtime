@@ -74,7 +74,7 @@ impl Monitor {
             )
             .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value, function, &bounds, &workspace)?;
+            self.step_values(&value, function, &bounds)?;
         let Value::Integer(boundary) = boundary else {
             return Err(self.failed(vm::Failure::Invariant {
                 site: vm::Site::Function(function),
@@ -133,7 +133,7 @@ impl Monitor {
             layout.entries.on_event
         };
         delta_value
-            .checked_retained_bytes(&bounds, &workspace.storage)
+            .checked_retained_bytes(&bounds)
             .map_err(|stop| build_failure(&self.program, vm::Failure::Kernel(stop)))?;
         // Both routes admit the event captures before any source body executes.
         // The gap entry deliberately receives no event and owns all affected-instance semantics.
@@ -160,7 +160,7 @@ impl Monitor {
         }
         .map_err(|failure| self.failed(failure))?;
         let (state, results, state_lease, results_lease) =
-            self.step_values(&value, function, &bounds, &workspace)?;
+            self.step_values(&value, function, &bounds)?;
         self.state = state;
         self.state_lease = state_lease;
         self.baseline = Some(event.reading.value);
@@ -191,7 +191,6 @@ impl Monitor {
         value: &Value,
         function: FunctionId,
         bounds: &Bounds,
-        workspace: &vm::InvocationWorkspace,
     ) -> Result<(Value, Value, RetainedLease, RetainedLease), MonitorFailure> {
         if let Value::Composite(tuple) = value {
             if let (
@@ -207,11 +206,10 @@ impl Monitor {
                         cause,
                     }));
                 }
-                let state_lease = retain_value(&state, bounds, &workspace.storage, &self.retained)
+                let state_lease = retain_value(&state, bounds, &self.retained)
                     .map_err(|failure| self.failed(failure))?;
-                let results_lease =
-                    retain_value(&results, bounds, &workspace.storage, &self.retained)
-                        .map_err(|failure| self.failed(failure))?;
+                let results_lease = retain_value(&results, bounds, &self.retained)
+                    .map_err(|failure| self.failed(failure))?;
                 bounds
                     .poll()
                     .map_err(|stop| self.failed(vm::Failure::Kernel(stop)))?;

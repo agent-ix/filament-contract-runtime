@@ -74,22 +74,17 @@ mod tests {
             },
             Cancel::new(),
         );
-        let owner = StorageBudget::new(StorageClass::Retained, 64 * 1024);
         let fixtures = StorageBudget::new(StorageClass::Retained, 64 * 1024);
-        let zero = StorageBudget::new(StorageClass::Retained, 0);
         for input in [
             Value::bytes(&[1, 2, 3], &bounds, &fixtures).unwrap(),
             Value::string("abc", &bounds, &fixtures).unwrap(),
         ] {
-            let copied: Value = input.checked_copy(&bounds, &zero).unwrap();
-            assert_eq!(zero.live(), 0);
+            let copied: Value = input.checked_copy(&bounds).unwrap();
             match &copied {
                 Value::Bytes(bytes) => assert_eq!(bytes.as_slice(), [1, 2, 3]),
                 Value::String(string) => assert_eq!(string.as_str(), "abc"),
                 _ => panic!("owned copy changed leaf kind"),
             }
-            drop(copied);
-            assert_eq!(owner.live(), 0);
         }
     }
 

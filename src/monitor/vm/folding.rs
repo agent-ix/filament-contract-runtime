@@ -139,7 +139,7 @@ impl Machine {
                 site,
             )?;
             value
-                .occ(&resources.bounds, &resources.storage)
+                .occ(&resources.bounds)
                 .map_err(|stop| super::scalar_stop(site, stop))?;
             if state.bound {
                 self.restore(

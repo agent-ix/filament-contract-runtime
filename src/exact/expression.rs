@@ -616,7 +616,7 @@ fn validate_arguments(
     let mut pending = Vec::new();
     let mut lease = storage.reserve(0)?;
     for (parameter, ((_, value_type), argument)) in parameters.iter().zip(arguments).enumerate() {
-        if !value_type.admits(argument, bounds, storage)? {
+        if !value_type.admits(argument, bounds)? {
             return Err(InputRefusal::WrongValueKind { parameter }.into());
         }
         push_admitted(&mut pending, &mut lease, argument)?;
@@ -968,7 +968,7 @@ impl CheckedPackage {
                     bounds.poll()?;
                     let expected = current.result;
                     states.pop();
-                    if !expected.admits(&value, bounds, storage)? {
+                    if !expected.admits(&value, bounds)? {
                         return Err(checked_stop(
                             CheckedInvariantCause::GeneratedUnexpectedOutcome,
                         ));
