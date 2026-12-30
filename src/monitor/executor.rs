@@ -594,7 +594,7 @@ mod tests {
         let scratch = StorageBudget::new(StorageClass::Workspace, 4096);
         let value = Value::Boolean(true);
         let bytes =
-            filament_exact::length_amount(value.checked_retained_bytes(&bounds, &scratch).unwrap());
+            filament_exact::length_amount(value.checked_retained_bytes(&bounds).unwrap());
         let retained = RetainedStorage::new(bytes).unwrap();
         let prior = retain_value(&value, &bounds, &scratch, &retained)
             .ok()
